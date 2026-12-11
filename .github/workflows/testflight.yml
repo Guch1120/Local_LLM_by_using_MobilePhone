@@ -46,8 +46,16 @@ jobs:
           chmod 600 "$API_KEY_PATH"
           echo "APPSTORE_API_KEY_PATH=$API_KEY_PATH" >> "$GITHUB_ENV"
 
-      - name: Resolve Swift packages
-        run: xcodebuild -resolvePackageDependencies -project iPhoneLocalAI.xcodeproj -scheme iPhoneLocalAI
+      # b12088 and newer official XCFrameworks have no Simulator slice: use a cached Simulator build for unit tests,
+      # then restore Package.swift to the official device XCFramework before archiving.
+      - name: Cache the llama.cpp Simulator XCFramework
+        uses: actions/cache@v4
+        with:
+          path: Packages/LlamaCpp/llama-sim.xcframework
+          key: llama-sim-${{ hashFiles('Packages/LlamaCpp/Package.swift', 'scripts/ci/llama_simulator_slice.sh') }}
+
+      - name: Use a Simulator build of llama.cpp for unit tests
+        run: bash scripts/ci/llama_simulator_slice.sh
 
       - name: Run unit tests
         run: >-
@@ -56,6 +64,12 @@ jobs:
           -destination 'platform=iOS Simulator,name=iPhone 17,OS=26.5'
           EXCLUDED_ARCHS=x86_64
           CODE_SIGNING_ALLOWED=NO test
+
+      - name: Restore official device llama.cpp XCFramework
+        run: git checkout -- Packages/LlamaCpp/Package.swift
+
+      - name: Resolve Swift packages
+        run: xcodebuild -resolvePackageDependencies -project iPhoneLocalAI.xcodeproj -scheme iPhoneLocalAI
 
       - name: Archive unsigned for App Store export
         run: >-
