@@ -64,7 +64,7 @@ final class ChatSession: ObservableObject {
         let messages = turns.compactMap { turn -> InferenceMessage? in
             switch (turn.role, turn.state) {
             case (.user, _):
-                let parts = (turn.text.isEmpty ? [] : [MessagePart.text(turn.text)]) + turn.attachments.map(\.part)
+                let parts = turn.attachments.map(\.part) + (turn.text.isEmpty ? [] : [MessagePart.text(turn.text)])
                 return InferenceMessage(role: .user, parts: parts)
             case (.assistant, .failed):
                 return nil
@@ -154,6 +154,7 @@ struct ChatView: View {
     @State private var draft = ""
     @State private var attachments: [ChatAttachment] = []
     @State private var photoItem: PhotosPickerItem?
+    @State private var showingPhotoPicker = false
     @State private var showingCamera = false
     @State private var showingAudioImporter = false
     @State private var inputError: String?
@@ -183,6 +184,7 @@ struct ChatView: View {
                 .background(.bar)
             }
             .keyboardDismissible()
+        .photosPicker(isPresented: $showingPhotoPicker, selection: $photoItem, matching: .images)
         .sheet(isPresented: $showingCamera) {
             CameraPicker { image in addImage(image.jpegData(compressionQuality: 0.9)) }
                 .ignoresSafeArea()
@@ -336,7 +338,7 @@ struct ChatView: View {
             HStack(alignment: .bottom, spacing: 4) {
                 if appState.supportsVision {
                     Menu {
-                        PhotosPicker(selection: $photoItem, matching: .images) {
+                        Button { showingPhotoPicker = true } label: {
                             Label("写真を選ぶ", systemImage: "photo.on.rectangle")
                         }
                         if CameraPicker.isAvailable {
@@ -534,7 +536,11 @@ private struct ChatBubble: View {
         let usage = turn.usage.map { "入力 \($0.promptTokens) / 出力 \($0.completionTokens) トークン" }
         switch turn.state {
         case .generating: return ("生成中…", false)
-        case .done: return usage.map { (text: $0, warning: false) }
+        case .done:
+            if turn.text.isEmpty {
+                return ("出力がありませんでした" + (usage.map { " · \($0)" } ?? ""), true)
+            }
+            return usage.map { (text: $0, warning: false) }
         case .truncated: return ("出力上限で停止" + (usage.map { " · \($0)" } ?? ""), true)
         case .stopped: return ("停止しました", true)
         case let .failed(message): return ("エラー: \(message)", true)

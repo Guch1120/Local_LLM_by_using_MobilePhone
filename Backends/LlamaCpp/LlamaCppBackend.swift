@@ -208,6 +208,7 @@ final class LlamaRuntime: @unchecked Sendable {
         && UserDefaults.standard.string(forKey: "llamaPromptCache") != "0"
     private let chatTemplate: String?
     private let usesGemma4Template: Bool
+    private let isLFM3: Bool
     /// LFM3's GGUF sets add_bos_token to false while its template starts with the BOS token, and the ChatML
     /// fallback that llama.cpp picks for it does not write one, so the app writes it.
     private let promptPrefix: String
@@ -288,8 +289,10 @@ final class LlamaRuntime: @unchecked Sendable {
         self.batchSize = Int32(llama_n_batch(context))
         self.contextSize = Int(llama_n_ctx(context))
         self.chatTemplate = llama_model_chat_template(model, nil).map { String(cString: $0) }
-        self.usesGemma4Template = Self.metadata(model, "general.architecture") == "gemma4"
-        self.promptPrefix = Self.metadata(model, "general.architecture") == "lfm3" ? "<|startoftext|>" : ""
+        let architecture = Self.metadata(model, "general.architecture")
+        self.usesGemma4Template = architecture == "gemma4"
+        self.isLFM3 = architecture == "lfm3"
+        self.promptPrefix = isLFM3 ? "<|startoftext|>" : ""
     }
 
     private static func metadata(_ model: OpaquePointer, _ key: String) -> String? {
@@ -304,8 +307,11 @@ final class LlamaRuntime: @unchecked Sendable {
         if usesGemma4Template {
             return GemmaPromptFormatter.format(messages, mediaMarker: mediaMarker, enableThinking: enableThinking)
         }
+        // LFM3's template expects either an open or closed <think> block after the assistant header;
+        // leaving it empty degrades first-token probabilities and can trigger an immediate EOG.
+        let effectiveThinking = isLFM3 ? (enableThinking ?? false) : enableThinking
         let formatted = TemplatePromptFormatter.format(
-            messages, template: chatTemplate, mediaMarker: mediaMarker, enableThinking: enableThinking
+            messages, template: chatTemplate, mediaMarker: mediaMarker, enableThinking: effectiveThinking
         )
         return (promptPrefix + formatted.prompt, formatted.media)
     }
