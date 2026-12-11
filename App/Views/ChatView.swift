@@ -54,6 +54,7 @@ final class ChatSession: ObservableObject {
     func send(
         text: String,
         attachments: [ChatAttachment],
+        systemPrompt: String,
         model: String,
         maxTokens: Int,
         temperature: Double,
@@ -61,7 +62,11 @@ final class ChatSession: ObservableObject {
     ) {
         guard !isGenerating else { return }
         turns.append(ChatTurn(role: .user, text: text, attachments: attachments))
-        let messages = turns.compactMap { turn -> InferenceMessage? in
+        let trimmedSystem = systemPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        let prefix: [InferenceMessage] = trimmedSystem.isEmpty
+            ? []
+            : [InferenceMessage(role: .system, parts: [.text(trimmedSystem)])]
+        let messages = prefix + turns.compactMap { turn -> InferenceMessage? in
             switch (turn.role, turn.state) {
             case (.user, _):
                 let parts = turn.attachments.map(\.part) + (turn.text.isEmpty ? [] : [MessagePart.text(turn.text)])
@@ -157,6 +162,8 @@ struct ChatView: View {
     @State private var showingPhotoPicker = false
     @State private var showingCamera = false
     @State private var showingAudioImporter = false
+    @State private var showingSystemPrompt = false
+    @State private var systemPromptDraft = ""
     @State private var inputError: String?
     @FocusState private var draftFocused: Bool
 
@@ -188,6 +195,41 @@ struct ChatView: View {
         .sheet(isPresented: $showingCamera) {
             CameraPicker { image in addImage(image.jpegData(compressionQuality: 0.9)) }
                 .ignoresSafeArea()
+        }
+        .sheet(isPresented: $showingSystemPrompt) {
+            NavigationStack {
+                Form {
+                    Section {
+                        TextField("例: あなたはロボットの視覚アシスタントです…", text: $systemPromptDraft, axis: .vertical)
+                            .lineLimit(5...12)
+                    } footer: {
+                        Text("すべての会話の先頭に毎回付与されます。内容を変えなければ、新しい会話を始めても KV キャッシュが再利用されます。")
+                    }
+                    if !systemPromptDraft.isEmpty || !appState.systemPrompt.isEmpty {
+                        Section {
+                            Button("クリア", role: .destructive) {
+                                systemPromptDraft = ""
+                                appState.setSystemPrompt("")
+                                showingSystemPrompt = false
+                            }
+                        }
+                    }
+                }
+                .navigationTitle("システムプロンプト")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("キャンセル") { showingSystemPrompt = false }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("保存") {
+                            appState.setSystemPrompt(systemPromptDraft)
+                            showingSystemPrompt = false
+                        }
+                    }
+                }
+            }
+            .presentationDetents([.medium, .large])
         }
         .fileImporter(isPresented: $showingAudioImporter, allowedContentTypes: [.audio]) { result in
             addAudioFile(result)
@@ -240,6 +282,17 @@ struct ChatView: View {
                 }
                 .disabled(appState.modelLoading || session.isGenerating || appState.installedModels.isEmpty)
                 Spacer()
+                Button {
+                    systemPromptDraft = appState.systemPrompt
+                    showingSystemPrompt = true
+                } label: {
+                    Label(
+                        "システム",
+                        systemImage: appState.systemPrompt.isEmpty ? "text.badge.plus" : "text.badge.checkmark"
+                    )
+                    .font(.caption)
+                }
+                .disabled(session.isGenerating)
                 Button {
                     session.clear()
                     attachments.removeAll()
@@ -395,7 +448,7 @@ struct ChatView: View {
         inputError = nil
         draftFocused = false
         session.send(
-            text: text, attachments: sent, model: model,
+            text: text, attachments: sent, systemPrompt: appState.systemPrompt, model: model,
             maxTokens: appState.defaultMaxTokens, temperature: appState.temperature
         ) { request in
             try await appState.generateOnDevice(request)
@@ -533,7 +586,10 @@ private struct ChatBubble: View {
 
     private var status: (text: String, warning: Bool)? {
         guard turn.role == .assistant else { return nil }
-        let usage = turn.usage.map { "入力 \($0.promptTokens) / 出力 \($0.completionTokens) トークン" }
+        let usage = turn.usage.map { info -> String in
+            let cache = info.cachedTokens > 0 ? "（キャッシュ \(info.cachedTokens)）" : ""
+            return "入力 \(info.promptTokens)\(cache) / 出力 \(info.completionTokens) トークン"
+        }
         switch turn.state {
         case .generating: return ("生成中…", false)
         case .done:

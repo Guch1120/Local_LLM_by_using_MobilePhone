@@ -27,6 +27,7 @@ final class AppState: ObservableObject {
     @Published private(set) var temperature: Double
     @Published private(set) var contextTokens: Int
     @Published private(set) var multiTokenPredictionEnabled: Bool
+    @Published private(set) var systemPrompt: String
     @Published private(set) var benchmarkRunning = false
     @Published private(set) var supportsVision = false
     @Published private(set) var supportsAudio = false
@@ -73,6 +74,7 @@ final class AppState: ObservableObject {
         defaultMaxTokens = configuredMaxTokens
         temperature = configuredTemperature
         multiTokenPredictionEnabled = configuredMTP
+        systemPrompt = UserDefaults.standard.string(forKey: "systemPrompt") ?? ""
         inferenceDefaults = InferenceDefaults(maxTokens: configuredMaxTokens, temperature: configuredTemperature, contextTokens: configuredContextTokens)
         memoryWarningObserver = NotificationCenter.default.addObserver(
             forName: UIApplication.didReceiveMemoryWarningNotification,
@@ -303,6 +305,12 @@ final class AppState: ObservableObject {
 
         if shouldRestart { await startServer() }
         await refresh()
+    }
+
+    func setSystemPrompt(_ value: String) {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        systemPrompt = trimmed
+        UserDefaults.standard.set(trimmed, forKey: "systemPrompt")
     }
 
     private func restartServer() async {

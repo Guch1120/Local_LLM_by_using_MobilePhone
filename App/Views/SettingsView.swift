@@ -8,6 +8,7 @@ struct SettingsView: View {
     @State private var temperature = 0.7
     @State private var contextTokens = 4096
     @State private var multiTokenPredictionEnabled = false
+    @State private var systemPrompt = ""
     @State private var revealKey = false
     @State private var copied = false
     @State private var huggingFaceToken = ""
@@ -72,6 +73,25 @@ struct SettingsView: View {
                     .disabled(!(1...contextTokens).contains(maxTokens))
                     Toggle("Multi-Token Prediction（実験的）", isOn: $multiTokenPredictionEnabled)
                     Text("これらは既定値です。OpenAI 形式のリクエストで出力トークン数と temperature を上書きできます。コンテキスト上限を変えると、ロード中のモデルを再ロードします（MTP は LiteRT モデルのみ）。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+
+                Section("システムプロンプト（チャット）") {
+                    TextField("例: あなたはロボットの視覚アシスタントです…", text: $systemPrompt, axis: .vertical)
+                        .lineLimit(3...8)
+                    HStack {
+                        Button("保存") { appState.setSystemPrompt(systemPrompt) }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(systemPrompt.trimmingCharacters(in: .whitespacesAndNewlines) == appState.systemPrompt)
+                        if !systemPrompt.isEmpty || !appState.systemPrompt.isEmpty {
+                            Button("クリア", role: .destructive) {
+                                systemPrompt = ""
+                                appState.setSystemPrompt("")
+                            }
+                        }
+                    }
+                    Text("チャットタブの各会話の先頭に毎回付与されます。同じシステムプロンプトなら、新しい会話を始めても KV キャッシュが再利用されます。")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -170,6 +190,7 @@ struct SettingsView: View {
                 temperature = appState.temperature
                 contextTokens = appState.contextTokens
                 multiTokenPredictionEnabled = appState.multiTokenPredictionEnabled
+                systemPrompt = appState.systemPrompt
             }
             .onChange(of: contextTokens) { _, newValue in
                 maxTokens = min(maxTokens, newValue)
