@@ -200,6 +200,11 @@ struct PlayDetailsView: View {
                     LabeledContent("モデルの操作", value: "\(controller.modelRecords) 件")
                     LabeledContent("このセッションのゲーム数", value: "\(controller.games)")
                     if !controller.recentScores.isEmpty {
+                        let average = controller.recentScores.reduce(0, +) / Double(controller.recentScores.count)
+                        LabeledContent(
+                            "直近 \(controller.recentScores.count) ゲームの平均スコア",
+                            value: average.formatted(.number.precision(.fractionLength(1)))
+                        )
                         LabeledContent("最近のスコア", value: controller.recentScores.suffix(8).map { $0.formatted() }.joined(separator: ", "))
                     }
                 }
@@ -209,7 +214,7 @@ struct PlayDetailsView: View {
                         LabeledContent("学習に使った記録", value: "\(report.samples) 件")
                         if let before = report.baselineAccuracy, let after = report.learnedAccuracy {
                             LabeledContent(
-                                "検証用（新しい \(report.validationSamples) 件）の一致率",
+                                "検証用（新しい \(report.validationSamples) 件）の一致率（学習前 → 後）",
                                 value: "\(Int(before * 100))% → \(Int(after * 100))%"
                             )
                         }
@@ -221,7 +226,8 @@ struct PlayDetailsView: View {
                         "学習はすべてこの iPhone 上で行います。モデル本体の重みは変えず、モデルが画面を読んだ結果（次の語のスコアの一部）と"
                             + "画面の縮小画像から、そのゲーム用の小さなネットワークを学習して、モデルの選択を補正します。"
                             + "自分で操作した記録はお手本として、モデルの操作はスコアの増減・ゲームオーバー・良い/悪いボタンを報酬として使います。"
-                            + "一致率は、最後に記録した良い操作のうち、学習に使わなかったものとどれだけ一致するかです。"
+                            + "一致率は、学習に使わずに取っておいた新しい記録（デモが 10 件以上あればデモの最新 2 割）と、"
+                            + "選ぶ操作がどれだけ一致するかです。デモは件数が少なくても効くよう、重みを引き上げて学習します。"
                     )
                 }
             }

@@ -4,8 +4,8 @@ An iOS app that exposes a local, OpenAI-compatible inference API so a nearby PC 
 
 ## Current implementation
 
-- SwiftUI management screens for server status, imported models, settings, diagnostics, and logs. The app's text is in Japanese.
-- An authenticated HTTP server with `/health`, `/capabilities`, `/diagnostics`, `/metrics`, `/logs`, `/v1/models`, and `/v1/chat/completions` routes.
+- SwiftUI management screens for server status, imported models, settings, diagnostics (opened from the Server tab), and logs. The app's text is in Japanese.
+- An authenticated HTTP server with `/health`, `/capabilities`, `/diagnostics`, `/metrics`, `/logs`, `/v1/models`, `/v1/chat/completions` and `/v1/systemone` routes.
 - Non-streaming and Server-Sent Events chat completions, including JPEG/PNG data URL parsing.
 - Image inputs are orientation-corrected, resized to a 2048-pixel maximum edge, and recompressed as JPEG before inference.
 - A `MockInferenceBackend` for API and UI development without a model or Apple Silicon.
@@ -13,6 +13,7 @@ An iOS app that exposes a local, OpenAI-compatible inference API so a nearby PC 
 - Model file import into Application Support with a streaming SHA-256 calculation.
 - A Chat tab that runs the model on the phone without a PC: choose a model, type, attach photos or audio (microphone or file) when the model accepts them. It also shows the running request from the PC: the prompt, the input image and the reply as it streams. It is not stored or logged.
 - A Hugging Face model browser (モデル tab → Hugging Face で探す): search repositories, see each model file's size with a memory-fit hint, and download files straight to the phone with progress, cancel and retry. `GET /models` and `POST /models/downloads` do the same from a PC.
+- Decision models (LiquidAI d1, Jev-Vision, or any vision model): `POST /v1/systemone` answers typed questions (choice, yes/no, score) from one forward pass, in the TypeSafe System One format that freefall's `jev` decider uses. The Play tab (プレイ) opens any web game, lets the model look at the page and tap, swipe or press keys, records a person's play as demonstrations, and trains a small per-game network on the phone from demonstrations and rewards. See [docs/2026-12-18-decision-play.md](docs/2026-12-18-decision-play.md).
 - Saved generation defaults for output length, temperature, LiteRT context length, and experimental Multi-Token Prediction.
 - A privacy manifest for app-local UserDefaults and model-file metadata access; no app tracking or collected data is declared.
 - CI workflows for unsigned iOS Simulator builds on pull requests and signed TestFlight uploads when repository secrets are configured.

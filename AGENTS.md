@@ -9,9 +9,10 @@ Build a foreground iOS app that runs local text and image inference and exposes 
 - Route HTTP input through the OpenAI adapter into `InferenceRequest`, then through the `InferenceBackend` protocol.
 - Do not reference LiteRT-LM from HTTP handlers, views, or model registry code.
 - Keep model files outside the app bundle. Import them into Application Support and record a SHA-256 digest.
+- Play tab records (screens, actions, rewards) and trained networks stay in Application Support/Play on the phone; training runs on the phone. Inference and training never use the PC.
 - Camera, photo library and microphone are used only as inputs of the on-device chat (Chat tab), at the user's request; their data stays in memory and goes only to the local model. Keep TTS, ROS, and cloud inference out of scope.
 - Keep prompt text and image contents out of logs and metrics. The Output tab may show them on screen, from memory only.
-- Do not add telemetry, analytics, advertising, or remote crash reporting. The only outbound connections are to `huggingface.co`, to search and download models when the user asks for it.
+- Do not add telemetry, analytics, advertising, or remote crash reporting. The only outbound connections are to `huggingface.co`, to search and download models when the user asks for it, and to the web pages the user opens in the Play tab's browser.
 - Keep LAN exposure opt-in; do not silently expose the API to the local network.
 - Do not commit secrets, provisioning profiles, signing certificates, or model files.
 - Keep the API and errors documented when their behavior changes.

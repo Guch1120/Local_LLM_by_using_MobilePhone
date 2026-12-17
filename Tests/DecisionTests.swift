@@ -138,3 +138,21 @@ final class SystemOneTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(yes["noul"] as? Double), 0.8, accuracy: 1e-9)
     }
 }
+
+final class PolicySplitTests: XCTestCase {
+    private func sample(_ weight: Float, demonstration: Bool) -> PolicySample {
+        PolicySample(features: [0], prior: [0, 0], action: 0, weight: weight, demonstration: demonstration)
+    }
+
+    func testDemonstrationsAreTrainedOnAndCheckedAgainst() {
+        // Many play records first, then a burst of demonstrations, as when someone records after the model played.
+        let samples = (0..<200).map { _ in sample(0.5, demonstration: false) } + (0..<50).map { _ in sample(1, demonstration: true) }
+        let balanced = PolicyNetwork.balanced(samples)
+        XCTAssertEqual(balanced.last?.weight, 2, "200 x 0.5 of play against 50 demonstrations")
+        let (training, validation) = PolicyNetwork.split(balanced)
+        XCTAssertEqual(validation.count, 10)
+        XCTAssertTrue(validation.allSatisfy(\.demonstration))
+        XCTAssertEqual(training.filter(\.demonstration).count, 40)
+        XCTAssertEqual(training.count, 240)
+    }
+}

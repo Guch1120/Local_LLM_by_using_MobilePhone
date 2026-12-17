@@ -15,6 +15,7 @@ Use an iPhone as a local text and vision inference server for an Ubuntu PC. The 
 - Keychain-backed bearer token, foreground HTTP server, memory and thermal diagnostics, request timing, and privacy-preserving ring-buffer logs.
 - Text and synthetic-image benchmark actions in Diagnostics; results are also available from `/metrics`.
 - Mock backend for development and CI without model downloads.
+- Decision models: `POST /v1/systemone` (also `/v1/decisions`) answers choice, yes/no and score questions from the scores of the answer labels after one forward pass, with the prompt formats of LiquidAI d1 (`lfm3-d1`, `lfm2-d1`, evaluated in one batch because the model is not causal) and Jev-Vision (`openjev`), and a letter prompt through the chat template for other models. A Play tab plays web games with such a model and trains a per-game correction network on the phone (docs/2026-12-18-decision-play.md).
 - GitHub Actions for iOS Simulator build/test and a separate signed TestFlight workflow.
 
 ## Out of scope

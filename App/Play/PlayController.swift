@@ -476,7 +476,10 @@ extension PlayController {
         for (index, record) in records.enumerated() where weights[index] != 0 && record.featureKey == key {
             guard let action = profile.actions.firstIndex(where: { $0.id == record.action }),
                   let features = await store.features(record.id, profile.id) else { continue }
-            samples.append(PolicySample(features: features, prior: record.prior, action: action, weight: weights[index]))
+            samples.append(PolicySample(
+                features: features, prior: record.prior, action: action, weight: weights[index],
+                demonstration: record.source == .human
+            ))
         }
         guard samples.count >= 10 else {
             status = "学習に使える記録が足りません（\(samples.count) 件）。デモを記録するか、スコアやゲームオーバーを取れるようにしてください。"

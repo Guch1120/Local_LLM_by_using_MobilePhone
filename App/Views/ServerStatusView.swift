@@ -63,6 +63,12 @@ struct ServerStatusView: View {
                     Text("SSE ストリーミング · JPEG/PNG の data URL")
                         .foregroundStyle(.secondary)
                 }
+
+                Section("意思決定 API") {
+                    Text("POST /v1/systemone")
+                    Text("選択・はい/いいえ・段階評価の質問に、意思決定モデルが 1 回の推論で答えます（freefall の jev decider と互換）。")
+                        .foregroundStyle(.secondary)
+                }
                 if !appState.serverRunning, let error = appState.lastError {
                     Section("起動エラー") { Text(error).foregroundStyle(.red) }
                 }

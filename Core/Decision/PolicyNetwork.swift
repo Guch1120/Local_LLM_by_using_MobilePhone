@@ -11,6 +11,8 @@ struct PolicySample: Sendable {
     let action: Int
     /// 1 for a human demonstration; for the model's own play, positive when it went better than usual and negative when worse.
     let weight: Float
+    /// A person's action: the closest thing to a right answer, so it is also what the held-out check compares with.
+    var demonstration = false
 }
 
 struct PolicyTrainingReport: Sendable, Equatable {
@@ -97,9 +99,7 @@ struct PolicyNetwork: Codable, Sendable, Equatable {
             $0.features.count == inputSize && $0.prior.count == actions.count && actions.indices.contains($0.action) && $0.weight != 0
         }
         guard !usable.isEmpty else { return nil }
-        // The newest examples are held out: neighbours in time look alike, so a random split would flatter the result.
-        let heldOut = usable.count >= 40 ? usable.count * 15 / 100 : 0
-        let training = Array(usable.dropLast(heldOut)), validation = usable.suffix(heldOut).filter { $0.weight > 0 }
+        let (training, validation) = split(balanced(usable))
         var network = PolicyNetwork(actions: actions, featureKey: featureKey, inputSize: inputSize, seed: seed)
         network.fitNormalization(training)
         let untrained = network
@@ -109,6 +109,36 @@ struct PolicyNetwork: Codable, Sendable, Equatable {
             samples: usable.count, validationSamples: validation.count,
             baselineAccuracy: untrained.accuracy(validation), learnedAccuracy: network.accuracy(validation)
         ))
+    }
+
+    /// Demonstrations are few next to the model's own play; they get as much weight in all as the play has, at most 10 each.
+    static func balanced(_ samples: [PolicySample]) -> [PolicySample] {
+        let demonstrations = samples.filter(\.demonstration).count
+        guard demonstrations > 0 else { return samples }
+        let play = samples.filter { !$0.demonstration }.reduce(Float(0)) { $0 + abs($1.weight) }
+        let factor = min(10, max(1, play / Float(demonstrations)))
+        return samples.map { sample in
+            guard sample.demonstration else { return sample }
+            return PolicySample(
+                features: sample.features, prior: sample.prior, action: sample.action, weight: sample.weight * factor,
+                demonstration: true
+            )
+        }
+    }
+
+    /// Holds out the newest examples: neighbours in time look alike, so a random split would flatter the result. With
+    /// enough demonstrations, the newest fifth of them is the check; otherwise the newest 15% of the good examples.
+    static func split(_ samples: [PolicySample]) -> (training: [PolicySample], validation: [PolicySample]) {
+        let demonstrations = samples.indices.filter { samples[$0].demonstration }
+        let held: [Int]
+        if demonstrations.count >= 10 {
+            held = Array(demonstrations.suffix(demonstrations.count / 5))
+        } else {
+            held = samples.count >= 40 ? Array(samples.indices.suffix(samples.count * 15 / 100)) : []
+        }
+        let heldSet = Set(held)
+        let training = samples.indices.filter { !heldSet.contains($0) }.map { samples[$0] }
+        return (training, held.map { samples[$0] }.filter { $0.weight > 0 })
     }
 
     private func accuracy(_ samples: [PolicySample]) -> Double? {
