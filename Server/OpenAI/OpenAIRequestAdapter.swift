@@ -89,7 +89,7 @@ enum OpenAIRequestAdapter {
         )
     }
 
-    private static func decodeImageDataURL(_ value: String) throws -> ImageInput {
+    static func decodeImageDataURL(_ value: String) throws -> ImageInput {
         let supported = [
             ("data:image/jpeg;base64,", "image/jpeg", [UInt8](arrayLiteral: 0xFF, 0xD8, 0xFF)),
             ("data:image/png;base64,", "image/png", [UInt8](arrayLiteral: 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A))

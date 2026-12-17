@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>レーン回避(サンプル)</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #101820; overflow: hidden; touch-action: none; }
+  canvas { display: block; width: 100vw; height: 100vh; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+// A sample for checking the play loop: dodge the red blocks by moving between three lanes.
+// Tap the left / right third (or the arrow keys) to move, the middle third to stay.
+// "turn" mode (default) advances one step per input; ?mode=realtime advances on a timer.
+// The host reads window.localAIGame, which any page may define: { score, over }.
+const query = new URLSearchParams(location.search);
+const realtime = query.get("mode") === "realtime";
+let seed = Number(query.get("seed")) || Math.floor(Math.random() * 1e9);
+const random = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+const ROWS = 6, LANES = 3;
+const canvas = document.getElementById("c"), g = canvas.getContext("2d");
+let lane, rows, tick, score, over;
+window.localAIGame = { get score() { return score; }, get over() { return over; },
+  get debug() { return { lane, rows }; } };
+
+function reset() {
+  lane = 1; tick = 0; score = 0; over = false;
+  rows = Array.from({ length: ROWS }, () => [0, 0, 0]);
+  draw();
+}
+function advance(move) {
+  if (over) { reset(); return; }
+  lane = Math.max(0, Math.min(LANES - 1, lane + move));
+  const passed = rows.pop();
+  // Every second row is empty, so a gap can always be reached.
+  const next = [0, 0, 0];
+  if (tick++ % 2 === 0) {
+    const gap = Math.floor(random() * LANES);
+    for (let i = 0; i < LANES; i++) next[i] = i !== gap && random() < 0.8 ? 1 : 0;
+  }
+  rows.unshift(next);
+  if (rows[ROWS - 1][lane]) over = true;
+  else if (passed.some(Boolean)) score += 1;
+  draw();
+}
+function draw() {
+  const ratio = window.devicePixelRatio || 1, w = innerWidth, h = innerHeight;
+  canvas.width = w * ratio; canvas.height = h * ratio;
+  g.setTransform(ratio, 0, 0, ratio, 0, 0);
+  g.fillStyle = "#101820"; g.fillRect(0, 0, w, h);
+  const top = 56, cw = w / LANES, ch = (h - top) / ROWS;
+  g.strokeStyle = "#5b6b7a"; g.lineWidth = 2;
+  for (let i = 1; i < LANES; i++) { g.beginPath(); g.moveTo(i * cw, top); g.lineTo(i * cw, h); g.stroke(); }
+  for (let r = 0; r < ROWS; r++) for (let l = 0; l < LANES; l++) if (rows[r][l]) {
+    g.fillStyle = "#e5383b"; g.fillRect(l * cw + cw * 0.1, top + r * ch + ch * 0.15, cw * 0.8, ch * 0.7);
+  }
+  g.fillStyle = "#3a86ff"; g.beginPath();
+  g.arc((lane + 0.5) * cw, top + (ROWS - 0.5) * ch, Math.min(cw, ch) * 0.32, 0, Math.PI * 2); g.fill();
+  g.fillStyle = "#fff"; g.font = "bold 26px sans-serif"; g.textAlign = "left"; g.fillText("SCORE " + score, 14, 37);
+  if (over) {
+    g.fillStyle = "rgba(0,0,0,0.65)"; g.fillRect(0, 0, w, h);
+    g.fillStyle = "#fff"; g.textAlign = "center"; g.font = "bold 40px sans-serif"; g.fillText("GAME OVER", w / 2, h / 2);
+    g.font = "20px sans-serif"; g.fillText("タップで再開", w / 2, h / 2 + 40);
+  }
+}
+let pending = 0;
+const input = move => { if (realtime && !over) pending = move; else advance(move); };
+canvas.addEventListener("pointerdown", e => input(e.clientX < innerWidth / 3 ? -1 : e.clientX > innerWidth * 2 / 3 ? 1 : 0));
+addEventListener("keydown", e => {
+  const move = { ArrowLeft: -1, ArrowRight: 1, ArrowDown: 0, " ": 0 }[e.key];
+  if (move !== undefined) input(move);
+});
+addEventListener("resize", draw);
+if (realtime) setInterval(() => { if (!over) { advance(pending); pending = 0; } }, Number(query.get("step")) || 900);
+reset();
+</script>
+</body>
+</html>

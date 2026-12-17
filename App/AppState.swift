@@ -570,6 +570,19 @@ extension AppState {
     func generateOnDevice(_ request: InferenceRequest) async throws -> AsyncThrowingStream<InferenceChunk, Error> {
         try await inference.generate(request)
     }
+
+    /// Answers a decision question for the Play tab, through the same checks as API requests.
+    func decideOnDevice(_ request: DecisionRequest) async throws -> DecisionResult {
+        try await inference.decide(request)
+    }
+
+    /// The loaded model, whether it reads images, and whether it was trained for decisions; nil when none is loaded.
+    func loadedDecisionModel() async -> (id: String, image: Bool, decisions: Bool)? {
+        let active = await inference.activeModel()
+        guard active.loaded, let id = active.id else { return nil }
+        let capabilities = await inference.capabilities()
+        return (id, capabilities.image, capabilities.decisions)
+    }
 }
 
 // MARK: - Live request

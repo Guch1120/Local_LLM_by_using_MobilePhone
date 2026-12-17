@@ -68,6 +68,9 @@ final class HuggingFaceTests: XCTestCase {
         let items = URLComponents(url: url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
         XCTAssertTrue(items.contains(URLQueryItem(name: "pipeline_tag", value: "image-text-to-text")))
         XCTAssertEqual(ModelUse.any.pipelineTags, [])
+        XCTAssertEqual(ModelUse.decision.tags, ["decision-model", "visual-decision-model"])
+        let decision = HuggingFaceClient.searchURL(query: "", ggufOnly: true, tag: "decision-model")?.absoluteString ?? ""
+        XCTAssertTrue(decision.contains("filter=gguf&filter=decision-model"), decision)
         XCTAssertEqual(ModelUse.vision.pipelineTags, ["image-text-to-text", "any-to-any"])
         XCTAssertEqual(ModelUse.supported(pipelineTag: "any-to-any"), .vision)
         XCTAssertEqual(ModelUse.supported(pipelineTag: "text-generation"), .text)

@@ -42,6 +42,14 @@ struct MockInferenceBackend: InferenceBackend {
         }
     }
 
+    /// Prefers the first option, so that the play loop and the API can be exercised without a model.
+    func decide(request: DecisionRequest) async throws -> DecisionResult {
+        DecisionResult(
+            scores: request.question.options.indices.map { $0 == 0 ? 1 : 0 },
+            features: request.wantsFeatures ? [Float](repeating: 0, count: 16) : []
+        )
+    }
+
     func capabilities() async -> BackendCapabilities {
         BackendCapabilities(text: true, image: false, audio: false, streaming: true)
     }

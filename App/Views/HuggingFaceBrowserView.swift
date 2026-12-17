@@ -33,7 +33,9 @@ struct HuggingFaceBrowserView: View {
                 .pickerStyle(.segmented)
                 Text(
                     "「画像+テキスト」は画像を入力できるモデルです。画像入力には image projector（mmproj）が必要で、"
-                        + "ダウンロードメニューから一緒に入手できます。GGUF モデルは llama.cpp で動きます。"
+                        + "ダウンロードメニューから一緒に入手できます。「意思決定」は選択肢から 1 つを選ぶように学習したモデル"
+                        + "（LiquidAI d1 など）で、プレイタブで画面を見てゲームを操作できます（これも mmproj が必要です）。"
+                        + "GGUF モデルは llama.cpp で動きます。"
                         + ".litertlm モデルを探すときは「すべての形式」を選んでください（例: \"litert-community\"）。"
                 )
                 .font(.footnote)

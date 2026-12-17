@@ -1,0 +1,185 @@
+import Foundation
+
+/// An input the app can give to a game page. Positions are fractions of the page's visible area (0...1).
+enum PlayGesture: Codable, Sendable, Equatable {
+    /// Do nothing this time.
+    case wait
+    case tap(atX: Double, atY: Double)
+    case hold(atX: Double, atY: Double, milliseconds: Int)
+    case swipe(fromX: Double, fromY: Double, toX: Double, toY: Double)
+    /// A key by its DOM name, such as "ArrowLeft", "Enter" or " ".
+    case key(String)
+}
+
+struct PlayAction: Codable, Sendable, Equatable, Identifiable {
+    var id: String
+    /// What the action does, in words the model can weigh.
+    var description: String
+    var gesture: PlayGesture
+}
+
+/// What a person did on the page while a demonstration was recorded.
+enum ObservedInput: Sendable, Equatable {
+    case touch(fromX: Double, fromY: Double, toX: Double, toY: Double, milliseconds: Double)
+    case key(String)
+}
+
+/// Everything the app needs to play one game: the page, the question for the model, and the actions to choose from.
+struct PlayProfile: Codable, Sendable, Equatable, Identifiable {
+    var id: UUID
+    var name: String
+    /// A web address, or `sample:lane-dodge` for the page bundled with the app.
+    var address: String
+    /// Rules and goal of the game, given to the model as context.
+    var situation: String
+    var question: String
+    var actions: [PlayAction]
+    /// Pause between two decisions, counted from the start of the first. The model's own time comes first when it is longer.
+    var intervalMilliseconds = 300
+    /// JavaScript that returns the score as a number (digits are picked out of a text). Empty: no score.
+    var scoreScript = ""
+    /// JavaScript that returns true when the game is over. Empty: never, or judged by the model.
+    var overScript = ""
+    /// Ask the model "is the game over?" every few steps when there is no script for it.
+    var judgeOverWithModel = false
+    /// Input that starts the next round after a game over; nil reloads the page.
+    var restart: PlayGesture?
+    /// Share of random actions while playing, so that the app also learns about moves the model would not choose.
+    var exploration = 0.05
+    /// Train after every game over, when there is something new to learn from.
+    var trainsAutomatically = false
+
+    /// The action a person's input stands for, or nil when it matches none.
+    func action(matching input: ObservedInput) -> Int? {
+        switch input {
+        case let .key(name):
+            return actions.firstIndex { $0.gesture == .key(name) }
+        case let .touch(fromX, fromY, toX, toY, _):
+            let deltaX = toX - fromX, deltaY = toY - fromY
+            let length = (deltaX * deltaX + deltaY * deltaY).squareRoot()
+            return length > 0.06 ? swipeIndex(deltaX, deltaY, length) ?? nearestPoint(fromX, fromY) : nearestPoint(fromX, fromY)
+        }
+    }
+
+    private func swipeIndex(_ deltaX: Double, _ deltaY: Double, _ length: Double) -> Int? {
+        let matches = actions.indices.compactMap { index -> (index: Int, cosine: Double)? in
+            guard case let .swipe(fromX, fromY, toX, toY) = actions[index].gesture else { return nil }
+            let otherX = toX - fromX, otherY = toY - fromY
+            let other = (otherX * otherX + otherY * otherY).squareRoot()
+            guard other > 0 else { return nil }
+            return (index, (deltaX * otherX + deltaY * otherY) / (length * other))
+        }
+        return matches.max { $0.cosine < $1.cosine }.flatMap { $0.cosine > 0.7 ? $0.index : nil }
+    }
+
+    private func nearestPoint(_ pointX: Double, _ pointY: Double) -> Int? {
+        let matches = actions.indices.compactMap { index -> (index: Int, distance: Double)? in
+            switch actions[index].gesture {
+            case let .tap(atX, atY), let .hold(atX, atY, _):
+                return (index, ((atX - pointX) * (atX - pointX) + (atY - pointY) * (atY - pointY)).squareRoot())
+            default: return nil
+            }
+        }
+        guard let best = matches.min(by: { $0.distance < $1.distance }) else { return nil }
+        // With a single tap action the whole screen means that action, as in one-button games.
+        return matches.count == 1 || best.distance < 0.3 ? best.index : nil
+    }
+
+    var waitIndex: Int? { actions.firstIndex { $0.gesture == .wait } }
+
+    /// Problems that would make playing pointless, in words for the screen; nil when the profile can be used.
+    var problem: String? {
+        if actions.count < 2 { return "操作を 2 つ以上登録してください。" }
+        if actions.count > DecisionPrompt.maximumOptions { return "操作は \(DecisionPrompt.maximumOptions) 個までです。" }
+        if Set(actions.map(\.id)).count != actions.count { return "操作の名前が重複しています。" }
+        if actions.contains(where: { $0.id.trimmingCharacters(in: .whitespaces).isEmpty }) { return "名前のない操作があります。" }
+        return nil
+    }
+
+    /// Actions and question are part of what the learned network depends on.
+    var actionIDs: [String] { actions.map(\.id) }
+}
+
+/// Ready-made sets of actions to start a profile from.
+enum PlayActionPreset: String, CaseIterable, Identifiable {
+    case swipes, arrows, sides, oneButton, grid
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .swipes: return "上下左右にスワイプ（2048 など）"
+        case .arrows: return "矢印キー"
+        case .sides: return "画面の左・右をタップ"
+        case .oneButton: return "タップするか待つか"
+        case .grid: return "画面を 3×3 に分けてタップ"
+        }
+    }
+
+    var actions: [PlayAction] {
+        switch self {
+        case .swipes:
+            return [
+                PlayAction(id: "up", description: "swipe up", gesture: .swipe(fromX: 0.5, fromY: 0.65, toX: 0.5, toY: 0.35)),
+                PlayAction(id: "down", description: "swipe down", gesture: .swipe(fromX: 0.5, fromY: 0.35, toX: 0.5, toY: 0.65)),
+                PlayAction(id: "left", description: "swipe left", gesture: .swipe(fromX: 0.75, fromY: 0.5, toX: 0.25, toY: 0.5)),
+                PlayAction(id: "right", description: "swipe right", gesture: .swipe(fromX: 0.25, fromY: 0.5, toX: 0.75, toY: 0.5))
+            ]
+        case .arrows:
+            return ["Up", "Down", "Left", "Right"].map {
+                PlayAction(id: $0.lowercased(), description: "press the \($0.lowercased()) arrow key", gesture: .key("Arrow\($0)"))
+            }
+        case .sides:
+            return [
+                PlayAction(id: "left", description: "tap the left side", gesture: .tap(atX: 0.17, atY: 0.6)),
+                PlayAction(id: "stay", description: "do nothing", gesture: .wait),
+                PlayAction(id: "right", description: "tap the right side", gesture: .tap(atX: 0.83, atY: 0.6))
+            ]
+        case .oneButton:
+            return [
+                PlayAction(id: "tap", description: "tap the screen now", gesture: .tap(atX: 0.5, atY: 0.5)),
+                PlayAction(id: "wait", description: "wait, do not tap yet", gesture: .wait)
+            ]
+        case .grid:
+            let rows = ["top", "middle", "bottom"], columns = ["left", "center", "right"]
+            return rows.indices.flatMap { row in
+                columns.indices.map { column in
+                    PlayAction(
+                        id: "\(rows[row])_\(columns[column])", description: "tap the \(rows[row]) \(columns[column]) of the screen",
+                        gesture: .tap(atX: (Double(column) + 0.5) / 3, atY: (Double(row) + 0.5) / 3)
+                    )
+                }
+            }
+        }
+    }
+}
+
+extension PlayProfile {
+    static let sampleAddress = "sample:lane-dodge"
+
+    static func sample() -> PlayProfile {
+        PlayProfile(
+            id: UUID(uuidString: "5A3B1E00-0000-4000-8000-000000000001") ?? UUID(),
+            name: "レーン回避（サンプル）",
+            address: sampleAddress,
+            situation: "A lane-dodging game. The player is the blue circle at the bottom.",
+            question: "Which move avoids the red blocks?",
+            actions: [
+                PlayAction(id: "left", description: "move one lane to the left", gesture: .tap(atX: 0.17, atY: 0.5)),
+                PlayAction(id: "stay", description: "stay in the current lane", gesture: .tap(atX: 0.5, atY: 0.5)),
+                PlayAction(id: "right", description: "move one lane to the right", gesture: .tap(atX: 0.83, atY: 0.5))
+            ],
+            intervalMilliseconds: 100,
+            scoreScript: "window.localAIGame.score",
+            overScript: "window.localAIGame.over",
+            restart: .tap(atX: 0.5, atY: 0.5)
+        )
+    }
+
+    static func blank() -> PlayProfile {
+        PlayProfile(
+            id: UUID(), name: "新しいゲーム", address: "https://", situation: "This is a screenshot of a game.",
+            question: "What should the player do next?", actions: PlayActionPreset.swipes.actions
+        )
+    }
+}

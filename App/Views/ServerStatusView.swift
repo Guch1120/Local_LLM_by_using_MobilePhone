@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ServerStatusView: View {
     @EnvironmentObject private var appState: AppState
+    @State private var showsDiagnostics = UserDefaults.standard.string(forKey: "initialTab") == "diagnostics"
 
     var body: some View {
         NavigationStack {
@@ -68,6 +69,10 @@ struct ServerStatusView: View {
                 Section { ErrorBanner().listRowInsets(EdgeInsets()) }
             }
             .navigationTitle("iPhone Local AI")
+            .toolbar {
+                Button { showsDiagnostics = true } label: { Label("診断", systemImage: "waveform.path.ecg") }
+            }
+            .sheet(isPresented: $showsDiagnostics) { DiagnosticsView() }
             .refreshable { await appState.refresh() }
         }
     }

@@ -1,0 +1,228 @@
+import SwiftUI
+
+/// The Play tab: a browser for any game, where the loaded decision model looks at the screen and operates it.
+struct PlayView: View {
+    @EnvironmentObject private var appState: AppState
+    @StateObject private var controller = PlayController()
+    @State private var addressText = ""
+    @State private var editing: PlayProfile?
+    @State private var showsDetails = false
+    @FocusState private var addressFocused: Bool
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                addressBar
+                ZStack(alignment: .top) {
+                    PlayWebView(page: controller.page)
+                    if let error = controller.page.loadError {
+                        Text(error)
+                            .font(.footnote)
+                            .padding(8)
+                            .background(.orange.opacity(0.9), in: RoundedRectangle(cornerRadius: 8))
+                            .padding(8)
+                    }
+                }
+                panel
+            }
+            .navigationTitle(controller.profile?.name ?? "プレイ")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { toolbar }
+            .sheet(item: $editing) { profile in
+                PlayProfileEditor(profile: profile, isNew: !controller.profiles.contains { $0.id == profile.id }) { edited in
+                    Task { await controller.save(edited) }
+                } onDelete: {
+                    Task { await controller.delete(profile.id) }
+                } onErase: {
+                    Task { await controller.eraseLearning() }
+                }
+            }
+            .sheet(isPresented: $showsDetails) { PlayDetailsView(controller: controller) }
+        }
+        .task {
+            await controller.attach(appState)
+            addressText = controller.profile?.address ?? ""
+        }
+        .onChange(of: controller.page.address) { _, address in
+            if !addressFocused { addressText = address }
+        }
+        .onDisappear { controller.stop() }
+    }
+
+    private var addressBar: some View {
+        HStack(spacing: 8) {
+            TextField("URL を入力（例: https://play2048.co）", text: $addressText)
+                .textFieldStyle(.roundedBorder)
+                .keyboardType(.URL)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(.go)
+                .focused($addressFocused)
+                .onSubmit { controller.page.open(addressText) }
+            if controller.page.loading {
+                ProgressView()
+            } else {
+                Button { controller.page.reload() } label: { Image(systemName: "arrow.clockwise") }
+                    .accessibilityLabel("再読み込み")
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+    }
+
+    @ToolbarContentBuilder
+    private var toolbar: some ToolbarContent {
+        ToolbarItem(placement: .topBarLeading) {
+            Menu {
+                Picker("ゲーム", selection: Binding(
+                    get: { controller.selectedID },
+                    set: { id in
+                        controller.selectedID = id
+                        Task {
+                            await controller.selectionChanged()
+                            addressText = controller.profile?.address ?? ""
+                        }
+                    }
+                )) {
+                    ForEach(controller.profiles) { Text($0.name).tag(Optional($0.id)) }
+                }
+                Button {
+                    var profile = PlayProfile.blank()
+                    let current = controller.page.address
+                    if current.hasPrefix("http") { profile.address = current }
+                    editing = profile
+                } label: { Label("このページで新しいゲーム", systemImage: "plus") }
+                Button { controller.pickAction() } label: { Label("画面をなぞって操作を追加", systemImage: "hand.tap") }
+            } label: { Image(systemName: "list.bullet") }
+            .accessibilityLabel("ゲームを選ぶ")
+            .disabled(controller.mode != .idle)
+        }
+        ToolbarItemGroup(placement: .topBarTrailing) {
+            Button { showsDetails = true } label: { Image(systemName: "chart.bar") }
+                .accessibilityLabel("記録と学習")
+            Button { editing = controller.profile } label: { Image(systemName: "slider.horizontal.3") }
+                .accessibilityLabel("ゲームの設定")
+                .disabled(controller.mode != .idle || controller.profile == nil)
+        }
+    }
+
+    private var panel: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                switch controller.mode {
+                case .idle:
+                    Button { controller.startPlaying() } label: { Label("モデルが操作", systemImage: "play.fill") }
+                        .buttonStyle(.borderedProminent)
+                    Button { controller.startRecording() } label: { Label("自分で操作", systemImage: "record.circle") }
+                        .buttonStyle(.bordered)
+                    Spacer(minLength: 0)
+                    Button { controller.startTraining() } label: { Label("学習", systemImage: "brain") }
+                        .buttonStyle(.bordered)
+                case .playing:
+                    Button { controller.stop() } label: { Label("停止", systemImage: "stop.fill") }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.red)
+                    Spacer(minLength: 0)
+                    Button { controller.judge(true) } label: { Image(systemName: "hand.thumbsup") }
+                        .buttonStyle(.bordered)
+                        .accessibilityLabel("良い操作")
+                    Button { controller.judge(false) } label: { Image(systemName: "hand.thumbsdown") }
+                        .buttonStyle(.bordered)
+                        .accessibilityLabel("悪い操作")
+                case .recording, .pickingAction:
+                    Button { controller.stop() } label: { Label("終了", systemImage: "stop.fill") }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.red)
+                    Spacer(minLength: 0)
+                    Text(controller.mode == .recording ? "記録中 · デモ \(controller.humanRecords) 件" : "操作を追加")
+                        .font(.footnote)
+                case .training:
+                    ProgressView(value: controller.trainingProgress ?? 0)
+                    Button { controller.stop() } label: { Image(systemName: "xmark.circle") }
+                        .accessibilityLabel("学習を中止")
+                }
+            }
+            .controlSize(.small)
+            if !controller.choices.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(controller.choices) { choice in
+                            Text("\(choice.id) \(Int((choice.probability * 100).rounded()))%")
+                                .font(.caption.monospacedDigit())
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(
+                                    (choice.chosen ? Color.accentColor : Color.secondary).opacity(0.1 + 0.5 * choice.probability),
+                                    in: Capsule()
+                                )
+                        }
+                    }
+                }
+            }
+            Text(summary)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(.bar)
+    }
+
+    private var summary: String {
+        var parts: [String] = []
+        if !controller.status.isEmpty { parts.append(controller.status) }
+        if controller.mode == .playing {
+            parts.append("\(controller.steps) 手")
+            if let score = controller.score { parts.append("スコア \(score.formatted())") }
+            if let time = controller.lastMilliseconds { parts.append("\(Int(time)) ms/手") }
+            parts.append(controller.networkActive ? "学習済みの補正あり" : "モデルのみ")
+        }
+        return parts.joined(separator: " · ")
+    }
+}
+
+/// Records, results and what the learning did, for the current game.
+struct PlayDetailsView: View {
+    @ObservedObject var controller: PlayController
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("記録") {
+                    LabeledContent("自分の操作（デモ）", value: "\(controller.humanRecords) 件")
+                    LabeledContent("モデルの操作", value: "\(controller.modelRecords) 件")
+                    LabeledContent("このセッションのゲーム数", value: "\(controller.games)")
+                    if !controller.recentScores.isEmpty {
+                        LabeledContent("最近のスコア", value: controller.recentScores.suffix(8).map { $0.formatted() }.joined(separator: ", "))
+                    }
+                }
+                Section {
+                    LabeledContent("学習済みの補正", value: controller.networkActive ? "使用中" : "なし（またはモデル・設定が変わった）")
+                    if let report = controller.report {
+                        LabeledContent("学習に使った記録", value: "\(report.samples) 件")
+                        if let before = report.baselineAccuracy, let after = report.learnedAccuracy {
+                            LabeledContent(
+                                "検証用（新しい \(report.validationSamples) 件）の一致率",
+                                value: "\(Int(before * 100))% → \(Int(after * 100))%"
+                            )
+                        }
+                    }
+                } header: {
+                    Text("学習")
+                } footer: {
+                    Text(
+                        "学習はすべてこの iPhone 上で行います。モデル本体の重みは変えず、モデルが画面を読んだ結果（次の語のスコアの一部）と"
+                            + "画面の縮小画像から、そのゲーム用の小さなネットワークを学習して、モデルの選択を補正します。"
+                            + "自分で操作した記録はお手本として、モデルの操作はスコアの増減・ゲームオーバー・良い/悪いボタンを報酬として使います。"
+                            + "一致率は、最後に記録した良い操作のうち、学習に使わなかったものとどれだけ一致するかです。"
+                    )
+                }
+            }
+            .navigationTitle("記録と学習")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("閉じる") { dismiss() } }
+        }
+    }
+}

@@ -178,6 +178,36 @@ actor InferenceService {
         }
     }
 
+    /// Answers a typed question. Shares the one-at-a-time rule and the heat limit with text generation. Successful
+    /// decisions are not logged: a game asks several per second, which would push everything else out of the log.
+    func decide(_ request: DecisionRequest) async throws -> DecisionResult {
+        guard loaded else { throw InferenceError.modelNotLoaded }
+        guard request.model == modelID else { throw InferenceError.modelNotFound(request.model) }
+        guard !generationInProgress else { throw InferenceError.requestInProgress }
+        if ThermalPolicy.shouldPause(ProcessInfo.processInfo.thermalState, pauseOnSerious: pauseOnSerious) {
+            throw InferenceError.thermalLimit(MetricsService.thermalState)
+        }
+        generationInProgress = true
+        defer { generationInProgress = false }
+        await metrics.beginRequest()
+        let start = Date()
+        let outcome: Result<DecisionResult, Error>
+        do {
+            try DecisionPrompt.validate(request.question)
+            outcome = .success(try await backend.decide(request: request))
+        } catch {
+            outcome = .failure(error)
+            await logs.write(.error, event: "decision_failed", requestID: request.id, details: error.localizedDescription)
+        }
+        let elapsed = Date().timeIntervalSince(start) * 1000
+        let result = try? outcome.get()
+        await metrics.finishRequest(
+            promptTokens: result?.promptTokens ?? 0, generatedTokens: 0, ttftMilliseconds: elapsed,
+            totalLatencyMilliseconds: elapsed, failed: result == nil, countsEstimated: false
+        )
+        return try outcome.get()
+    }
+
     func capabilities() async -> BackendCapabilities { await backend.capabilities() }
 
     func modelList() -> [[String: String]] {

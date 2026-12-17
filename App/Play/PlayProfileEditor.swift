@@ -1,0 +1,217 @@
+import SwiftUI
+
+/// Edits a game: its page, what the model is told, the actions it chooses from, and how play is judged.
+struct PlayProfileEditor: View {
+    @State var profile: PlayProfile
+    let isNew: Bool
+    let onSave: (PlayProfile) -> Void
+    let onDelete: () -> Void
+    let onErase: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var confirmsErase = false
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("ゲーム") {
+                    TextField("名前", text: $profile.name)
+                    TextField("URL", text: $profile.address)
+                        .keyboardType(.URL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                }
+                Section {
+                    TextField("状況の説明", text: $profile.situation, axis: .vertical)
+                    TextField("質問", text: $profile.question, axis: .vertical)
+                } header: {
+                    Text("モデルへの指示")
+                } footer: {
+                    Text("モデルは画面の画像とこの説明を読み、下の操作から 1 つを選びます。意思決定モデルは英語で学習されているため、英語で書くと精度が上がりやすいです。")
+                }
+                actionsSection
+                Section {
+                    Stepper("間隔 \(profile.intervalMilliseconds) ms", value: $profile.intervalMilliseconds, in: 0...5000, step: 100)
+                    VStack(alignment: .leading) {
+                        Text("ランダムな操作の割合 \(Int(profile.exploration * 100))%")
+                        Slider(value: $profile.exploration, in: 0...0.5, step: 0.01)
+                    }
+                    TextField("スコアを返す JavaScript（任意）", text: $profile.scoreScript, axis: .vertical)
+                        .font(.footnote.monospaced())
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    TextField("ゲームオーバーで true を返す JavaScript（任意）", text: $profile.overScript, axis: .vertical)
+                        .font(.footnote.monospaced())
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    Toggle("ゲームオーバーをモデルに判定させる", isOn: $profile.judgeOverWithModel)
+                        .disabled(!profile.overScript.isEmpty)
+                    Picker("ゲームオーバー後", selection: restartChoice) {
+                        Text("ページを再読み込み").tag(-1)
+                        ForEach(profile.actions.indices, id: \.self) { Text("「\(profile.actions[$0].id)」をする").tag($0) }
+                    }
+                    Toggle("ゲームオーバーごとに自動で学習", isOn: $profile.trainsAutomatically)
+                } header: {
+                    Text("プレイと報酬")
+                } footer: {
+                    Text(
+                        "例: スコアが #score に表示されるなら document.querySelector('#score').textContent。"
+                            + "スコアの増加は良い結果、ゲームオーバーと画面が変わらない操作は悪い結果として学習に使います。"
+                            + "スクリプトは最上位のページで動くため、別サイトの iframe の中は読めません。"
+                    )
+                }
+                if !isNew {
+                    Section {
+                        Button("記録と学習結果を削除", role: .destructive) { confirmsErase = true }
+                        Button("このゲームを削除", role: .destructive) {
+                            onDelete()
+                            dismiss()
+                        }
+                    }
+                }
+            }
+            .keyboardDismissible()
+            .navigationTitle(isNew ? "新しいゲーム" : "ゲームの設定")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("キャンセル") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存") {
+                        onSave(profile)
+                        dismiss()
+                    }
+                    .disabled(profile.problem != nil)
+                }
+            }
+            .confirmationDialog("このゲームの記録と学習結果を削除しますか？", isPresented: $confirmsErase, titleVisibility: .visible) {
+                Button("削除", role: .destructive) {
+                    onErase()
+                    dismiss()
+                }
+            }
+        }
+    }
+
+    private var actionsSection: some View {
+        Section {
+            // By position: the name is the identity of an action, and it is edited on the next screen.
+            ForEach(profile.actions.indices, id: \.self) { index in
+                NavigationLink {
+                    PlayActionEditor(action: $profile.actions[index])
+                } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(profile.actions[index].id).font(.body.monospaced())
+                        Text(profile.actions[index].description).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .onDelete { profile.actions.remove(atOffsets: $0) }
+            .onMove { profile.actions.move(fromOffsets: $0, toOffset: $1) }
+            Menu {
+                ForEach(PlayActionPreset.allCases) { preset in
+                    Button(preset.title) { profile.actions = preset.actions }
+                }
+            } label: { Label("操作のセットを選ぶ", systemImage: "square.grid.2x2") }
+            Button {
+                profile.actions.append(PlayAction(id: "action\(profile.actions.count + 1)", description: "tap the center", gesture: .tap(atX: 0.5, atY: 0.5)))
+            } label: { Label("操作を追加", systemImage: "plus") }
+        } header: {
+            Text("操作（選択肢）")
+        } footer: {
+            Text(
+                (profile.problem.map { $0 + "\n" } ?? "")
+                    + "名前はモデルへの選択肢と学習の記録に使います。画面上の位置を指で決めたいときは、"
+                    + "プレイ画面左上のメニューの「画面をなぞって操作を追加」を使ってください。"
+            )
+        }
+    }
+
+    private var restartChoice: Binding<Int> {
+        Binding {
+            profile.restart.flatMap { gesture in profile.actions.firstIndex { $0.gesture == gesture } } ?? -1
+        } set: { index in
+            profile.restart = profile.actions.indices.contains(index) ? profile.actions[index].gesture : nil
+        }
+    }
+}
+
+struct PlayActionEditor: View {
+    @Binding var action: PlayAction
+
+    private enum Kind: String, CaseIterable, Identifiable {
+        case wait = "何もしない", tap = "タップ", hold = "長押し", swipe = "スワイプ", key = "キー"
+        var id: String { rawValue }
+    }
+
+    var body: some View {
+        Form {
+            Section("名前と説明") {
+                TextField("名前（英数字）", text: $action.id)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                TextField("説明（モデルが読みます）", text: $action.description, axis: .vertical)
+            }
+            Section {
+                Picker("種類", selection: kind) {
+                    ForEach(Kind.allCases) { Text($0.rawValue).tag($0) }
+                }
+                parameters
+            } header: {
+                Text("操作")
+            } footer: {
+                Text("位置はページの表示領域に対する割合（左上が 0、右下が 1）です。")
+            }
+        }
+        .keyboardDismissible()
+        .navigationTitle(action.id)
+    }
+
+    @ViewBuilder
+    private var parameters: some View {
+        switch action.gesture {
+        case .wait:
+            EmptyView()
+        case let .tap(atX, atY):
+            point("位置", atX, atY) { action.gesture = .tap(atX: $0, atY: $1) }
+        case let .hold(atX, atY, milliseconds):
+            point("位置", atX, atY) { action.gesture = .hold(atX: $0, atY: $1, milliseconds: milliseconds) }
+            Stepper("長さ \(milliseconds) ms", value: Binding(
+                get: { milliseconds }, set: { action.gesture = .hold(atX: atX, atY: atY, milliseconds: $0) }
+            ), in: 100...5000, step: 100)
+        case let .swipe(fromX, fromY, toX, toY):
+            point("始点", fromX, fromY) { action.gesture = .swipe(fromX: $0, fromY: $1, toX: toX, toY: toY) }
+            point("終点", toX, toY) { action.gesture = .swipe(fromX: fromX, fromY: fromY, toX: $0, toY: $1) }
+        case let .key(name):
+            TextField("キー（ArrowLeft, Enter, \" \" など）", text: Binding(get: { name }, set: { action.gesture = .key($0) }))
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+        }
+    }
+
+    private func point(_ title: String, _ atX: Double, _ atY: Double, _ set: @escaping (Double, Double) -> Void) -> some View {
+        VStack(alignment: .leading) {
+            Text("\(title)  横 \(atX, specifier: "%.2f") · 縦 \(atY, specifier: "%.2f")")
+            Slider(value: Binding(get: { atX }, set: { set($0, atY) }), in: 0...1, step: 0.01)
+            Slider(value: Binding(get: { atY }, set: { set(atX, $0) }), in: 0...1, step: 0.01)
+        }
+    }
+
+    private var kind: Binding<Kind> {
+        Binding {
+            switch action.gesture {
+            case .wait: return .wait
+            case .tap: return .tap
+            case .hold: return .hold
+            case .swipe: return .swipe
+            case .key: return .key
+            }
+        } set: { kind in
+            switch kind {
+            case .wait: action.gesture = .wait
+            case .tap: action.gesture = .tap(atX: 0.5, atY: 0.5)
+            case .hold: action.gesture = .hold(atX: 0.5, atY: 0.5, milliseconds: 600)
+            case .swipe: action.gesture = .swipe(fromX: 0.5, fromY: 0.65, toX: 0.5, toY: 0.35)
+            case .key: action.gesture = .key("ArrowUp")
+            }
+        }
+    }
+}

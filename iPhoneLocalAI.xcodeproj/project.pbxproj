@@ -17,6 +17,20 @@
 		200000000000000000000101 /* LogprobMath.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000101 /* LogprobMath.swift */; };
 		200000000000000000000102 /* InferenceBehaviorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000102 /* InferenceBehaviorTests.swift */; };
 		200000000000000000000106 /* ModelAdapterTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000106 /* ModelAdapterTests.swift */; };
+		200000000000000000000200 /* DecisionTypes.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000200 /* DecisionTypes.swift */; };
+		200000000000000000000201 /* DecisionPrompt.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000201 /* DecisionPrompt.swift */; };
+		200000000000000000000202 /* PolicyNetwork.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000202 /* PolicyNetwork.swift */; };
+		200000000000000000000203 /* PlayProfile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000203 /* PlayProfile.swift */; };
+		200000000000000000000204 /* ExperienceStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000204 /* ExperienceStore.swift */; };
+		200000000000000000000205 /* PlayPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000205 /* PlayPage.swift */; };
+		200000000000000000000206 /* PixelGrid.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000206 /* PixelGrid.swift */; };
+		200000000000000000000207 /* PlayController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000207 /* PlayController.swift */; };
+		200000000000000000000208 /* PlayView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000208 /* PlayView.swift */; };
+		200000000000000000000209 /* PlayProfileEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000209 /* PlayProfileEditor.swift */; };
+		20000000000000000000020A /* SystemOneAdapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10000000000000000000020A /* SystemOneAdapter.swift */; };
+		20000000000000000000020B /* LlamaDecision.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10000000000000000000020B /* LlamaDecision.swift */; };
+		20000000000000000000020C /* lane-dodge.html in Resources */ = {isa = PBXBuildFile; fileRef = 10000000000000000000020C /* lane-dodge.html */; };
+		20000000000000000000020D /* DecisionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10000000000000000000020D /* DecisionTests.swift */; };
 		200000000000000000000105 /* ModelAdapterPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000105 /* ModelAdapterPicker.swift */; };
 		200000000000000000000104 /* ModelManagerAdapters.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000104 /* ModelManagerAdapters.swift */; };
 		200000000000000000000103 /* ModelAdapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000103 /* ModelAdapter.swift */; };
@@ -63,6 +77,20 @@
 		100000000000000000000101 /* LogprobMath.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LogprobMath.swift; sourceTree = "<group>"; };
 		100000000000000000000102 /* InferenceBehaviorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InferenceBehaviorTests.swift; sourceTree = "<group>"; };
 		100000000000000000000106 /* ModelAdapterTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelAdapterTests.swift; sourceTree = "<group>"; };
+		100000000000000000000200 /* DecisionTypes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DecisionTypes.swift; sourceTree = "<group>"; };
+		100000000000000000000201 /* DecisionPrompt.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DecisionPrompt.swift; sourceTree = "<group>"; };
+		100000000000000000000202 /* PolicyNetwork.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PolicyNetwork.swift; sourceTree = "<group>"; };
+		100000000000000000000203 /* PlayProfile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayProfile.swift; sourceTree = "<group>"; };
+		100000000000000000000204 /* ExperienceStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExperienceStore.swift; sourceTree = "<group>"; };
+		100000000000000000000205 /* PlayPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayPage.swift; sourceTree = "<group>"; };
+		100000000000000000000206 /* PixelGrid.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PixelGrid.swift; sourceTree = "<group>"; };
+		100000000000000000000207 /* PlayController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayController.swift; sourceTree = "<group>"; };
+		100000000000000000000208 /* PlayView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayView.swift; sourceTree = "<group>"; };
+		100000000000000000000209 /* PlayProfileEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayProfileEditor.swift; sourceTree = "<group>"; };
+		10000000000000000000020A /* SystemOneAdapter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SystemOneAdapter.swift; sourceTree = "<group>"; };
+		10000000000000000000020B /* LlamaDecision.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LlamaDecision.swift; sourceTree = "<group>"; };
+		10000000000000000000020C /* lane-dodge.html */ = {isa = PBXFileReference; lastKnownFileType = text.html; path = lane-dodge.html; sourceTree = "<group>"; };
+		10000000000000000000020D /* DecisionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DecisionTests.swift; sourceTree = "<group>"; };
 		100000000000000000000105 /* ModelAdapterPicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelAdapterPicker.swift; sourceTree = "<group>"; };
 		100000000000000000000104 /* ModelManagerAdapters.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelManagerAdapters.swift; sourceTree = "<group>"; };
 		100000000000000000000103 /* ModelAdapter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelAdapter.swift; sourceTree = "<group>"; };
@@ -95,23 +123,39 @@
 		900000000000000000000001 /* iPhoneLocalAI.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = iPhoneLocalAI.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		900000000000000000000002 /* iPhoneLocalAITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = iPhoneLocalAITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		300000000000000000000004 /* Views */ = {isa = PBXGroup; children = (100000000000000000000003, 100000000000000000000004, 100000000000000000000005, 100000000000000000000006, 100000000000000000000007, 100000000000000000000008, 100000000000000000000020, 100000000000000000000023, 100000000000000000000024, 100000000000000000000025, 100000000000000000000105); path = Views; sourceTree = "<group>"; };
-		300000000000000000000003 /* App */ = {isa = PBXGroup; children = (100000000000000000000001, 100000000000000000000002, 100000000000000000000009, 10000000000000000000001C, 300000000000000000000004); name = App; path = App; sourceTree = "<group>"; };
+		300000000000000000000003 /* App */ = {isa = PBXGroup; children = (100000000000000000000001, 100000000000000000000002, 100000000000000000000009, 10000000000000000000001C, 300000000000000000000004, 300000000000000000000021, 300000000000000000000023); name = App; path = App; sourceTree = "<group>"; };
 		300000000000000000000006 /* Inference */ = {isa = PBXGroup; children = (10000000000000000000000A, 10000000000000000000000B, 10000000000000000000000C, 100000000000000000000100, 100000000000000000000101); path = Inference; sourceTree = "<group>"; };
 		300000000000000000000007 /* Models */ = {isa = PBXGroup; children = (10000000000000000000000D, 10000000000000000000001E, 10000000000000000000001F, 100000000000000000000103, 100000000000000000000104); path = Models; sourceTree = "<group>"; };
 		300000000000000000000008 /* Metrics */ = {isa = PBXGroup; children = (10000000000000000000000E); path = Metrics; sourceTree = "<group>"; };
 		300000000000000000000009 /* Logging */ = {isa = PBXGroup; children = (10000000000000000000000F, 100000000000000000000022); path = Logging; sourceTree = "<group>"; };
 		30000000000000000000000A /* Security */ = {isa = PBXGroup; children = (100000000000000000000010, 100000000000000000000011); path = Security; sourceTree = "<group>"; };
-		300000000000000000000005 /* Core */ = {isa = PBXGroup; children = (300000000000000000000006, 300000000000000000000007, 300000000000000000000008, 300000000000000000000009, 30000000000000000000000A); name = Core; path = Core; sourceTree = "<group>"; };
+		300000000000000000000005 /* Core */ = {isa = PBXGroup; children = (300000000000000000000006, 300000000000000000000007, 300000000000000000000008, 300000000000000000000009, 30000000000000000000000A, 300000000000000000000020); name = Core; path = Core; sourceTree = "<group>"; };
 		30000000000000000000000C /* LiteRT */ = {isa = PBXGroup; children = (100000000000000000000012); path = LiteRT; sourceTree = "<group>"; };
 		30000000000000000000000D /* Mock */ = {isa = PBXGroup; children = (100000000000000000000013); path = Mock; sourceTree = "<group>"; };
-		300000000000000000000011 /* LlamaCpp */ = {isa = PBXGroup; children = (10000000000000000000001B, 10000000000000000000001D); path = LlamaCpp; sourceTree = "<group>"; };
+		300000000000000000000011 /* LlamaCpp */ = {isa = PBXGroup; children = (10000000000000000000001B, 10000000000000000000001D, 10000000000000000000020B); path = LlamaCpp; sourceTree = "<group>"; };
 		30000000000000000000000B /* Backends */ = {isa = PBXGroup; children = (30000000000000000000000C, 300000000000000000000011, 30000000000000000000000D); name = Backends; path = Backends; sourceTree = "<group>"; };
 		30000000000000000000000F /* OpenAI */ = {isa = PBXGroup; children = (100000000000000000000015); path = OpenAI; sourceTree = "<group>"; };
-		30000000000000000000000E /* Server */ = {isa = PBXGroup; children = (100000000000000000000014, 30000000000000000000000F); name = Server; path = Server; sourceTree = "<group>"; };
-		300000000000000000000010 /* Tests */ = {isa = PBXGroup; children = (100000000000000000000016, 100000000000000000000017, 100000000000000000000018, 100000000000000000000021, 100000000000000000000102, 100000000000000000000106); name = Tests; path = Tests; sourceTree = "<group>"; };
+		30000000000000000000000E /* Server */ = {isa = PBXGroup; children = (100000000000000000000014, 30000000000000000000000F, 300000000000000000000022); name = Server; path = Server; sourceTree = "<group>"; };
+		300000000000000000000010 /* Tests */ = {isa = PBXGroup; children = (100000000000000000000016, 100000000000000000000017, 100000000000000000000018, 100000000000000000000021, 100000000000000000000102, 100000000000000000000106, 10000000000000000000020D); name = Tests; path = Tests; sourceTree = "<group>"; };
 		300000000000000000000002 /* Products */ = {isa = PBXGroup; children = (900000000000000000000001, 900000000000000000000002); name = Products; sourceTree = "<group>"; };
 		300000000000000000000001 /* root */ = {isa = PBXGroup; children = (300000000000000000000003, 300000000000000000000005, 30000000000000000000000B, 30000000000000000000000E, 300000000000000000000010, 100000000000000000000019, 10000000000000000000001A, 300000000000000000000002); sourceTree = "<group>"; };
+		300000000000000000000020 /* Decision */ = {isa = PBXGroup; children = (100000000000000000000200, 100000000000000000000201, 100000000000000000000202, 100000000000000000000203, 100000000000000000000204); path = Decision; sourceTree = "<group>"; };
+		300000000000000000000021 /* Play */ = {isa = PBXGroup; children = (100000000000000000000205, 100000000000000000000206, 100000000000000000000207, 100000000000000000000208, 100000000000000000000209); path = Play; sourceTree = "<group>"; };
+		300000000000000000000022 /* SystemOne */ = {isa = PBXGroup; children = (10000000000000000000020A); path = SystemOne; sourceTree = "<group>"; };
+		300000000000000000000023 /* Resources */ = {isa = PBXGroup; children = (10000000000000000000020C); path = Resources; sourceTree = "<group>"; };
 		400000000000000000000001 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (
+				200000000000000000000200,
+				200000000000000000000201,
+				200000000000000000000202,
+				200000000000000000000203,
+				200000000000000000000204,
+				200000000000000000000205,
+				200000000000000000000206,
+				200000000000000000000207,
+				200000000000000000000208,
+				200000000000000000000209,
+				20000000000000000000020A,
+				20000000000000000000020B,
 				200000000000000000000101,
 				200000000000000000000103,
 				200000000000000000000104,
@@ -148,8 +192,9 @@
 				200000000000000000000026,
 			); runOnlyForDeploymentPostprocessing = 0; };
 		400000000000000000000002 /* Frameworks */ = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (200000000000000000000018 /* LiteRTLM in Frameworks */, 20000000000000000000001D /* LlamaFramework in Frameworks */,); runOnlyForDeploymentPostprocessing = 0; };
-		400000000000000000000003 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (20000000000000000000001A /* Assets.xcassets in Resources */, 20000000000000000000001B /* PrivacyInfo.xcprivacy in Resources */,); runOnlyForDeploymentPostprocessing = 0; };
+		400000000000000000000003 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (20000000000000000000020C /* lane-dodge.html in Resources */, 20000000000000000000001A /* Assets.xcassets in Resources */, 20000000000000000000001B /* PrivacyInfo.xcprivacy in Resources */,); runOnlyForDeploymentPostprocessing = 0; };
 		400000000000000000000004 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (
+				20000000000000000000020D,
 				200000000000000000000102,
 				200000000000000000000106,
 				200000000000000000000016,

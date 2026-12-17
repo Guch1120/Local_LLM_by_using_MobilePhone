@@ -44,6 +44,8 @@ enum ModelUse: String, CaseIterable, Identifiable, Sendable {
     case any
     case text
     case vision
+    /// Decision models (LiquidAI d1, Jev-Vision, ...), found by the tags their authors give them.
+    case decision
 
     var id: String { rawValue }
 
@@ -52,16 +54,22 @@ enum ModelUse: String, CaseIterable, Identifiable, Sendable {
         case .any: return "すべて"
         case .text: return "テキスト"
         case .vision: return "画像+テキスト"
+        case .decision: return "意思決定"
         }
     }
 
     /// Hugging Face task tags that belong to this use; empty means no filter.
     var pipelineTags: [String] {
         switch self {
-        case .any: return []
+        case .any, .decision: return []
         case .text: return ["text-generation"]
         case .vision: return ["image-text-to-text", "any-to-any"]
         }
+    }
+
+    /// Repository tags searched instead of a task tag.
+    var tags: [String] {
+        self == .decision ? ["decision-model", "visual-decision-model"] : []
     }
 
     /// The use a task tag stands for, or nil when this app cannot run that kind of model.
@@ -136,7 +144,7 @@ struct HuggingFaceClient: Sendable {
         ) != nil
     }
 
-    static func searchURL(query: String, ggufOnly: Bool, pipelineTag: String? = nil, limit: Int = 40) -> URL? {
+    static func searchURL(query: String, ggufOnly: Bool, pipelineTag: String? = nil, tag: String? = nil, limit: Int = 40) -> URL? {
         var components = URLComponents(string: "https://huggingface.co/api/models")
         var items = [
             URLQueryItem(name: "sort", value: "downloads"),
@@ -147,6 +155,7 @@ struct HuggingFaceClient: Sendable {
         if !trimmed.isEmpty { items.append(URLQueryItem(name: "search", value: trimmed)) }
         if ggufOnly { items.append(URLQueryItem(name: "filter", value: "gguf")) }
         if let pipelineTag { items.append(URLQueryItem(name: "pipeline_tag", value: pipelineTag)) }
+        if let tag { items.append(URLQueryItem(name: "filter", value: tag)) }
         components?.queryItems = items
         return components?.url
     }
@@ -196,12 +205,12 @@ struct HuggingFaceClient: Sendable {
             }
     }
 
-    /// Most downloaded repositories first. A use with several task tags is searched once per tag.
+    /// Most downloaded repositories first. A use with several task tags or tags is searched once per tag.
     func search(query: String, ggufOnly: Bool, use: ModelUse = .any) async throws -> [HuggingFaceModelSummary] {
-        let tags: [String?] = use.pipelineTags.isEmpty ? [nil] : use.pipelineTags
+        let searches: [(pipelineTag: String?, tag: String?)] = use.pipelineTags.map { ($0, nil) } + use.tags.map { (nil, $0) }
         var found: [HuggingFaceModelSummary] = []
-        for tag in tags {
-            guard let url = Self.searchURL(query: query, ggufOnly: ggufOnly, pipelineTag: tag) else {
+        for search in searches.isEmpty ? [(nil, nil)] : searches {
+            guard let url = Self.searchURL(query: query, ggufOnly: ggufOnly, pipelineTag: search.pipelineTag, tag: search.tag) else {
                 throw HuggingFaceError.invalidRepository
             }
             found += try JSONDecoder().decode([HuggingFaceModelSummary].self, from: try await data(from: url))

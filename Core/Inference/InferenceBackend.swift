@@ -5,6 +5,8 @@ struct BackendCapabilities: Sendable {
     let image: Bool
     let audio: Bool
     let streaming: Bool
+    /// The loaded model was trained to answer typed questions (its GGUF names a decision type).
+    var decisions = false
 }
 
 struct BackendMetrics: Sendable {
@@ -24,6 +26,14 @@ protocol InferenceBackend: Sendable {
     func loadModel(configuration: ModelConfiguration) async throws
     func unloadModel() async
     func generate(request: InferenceRequest) async throws -> AsyncThrowingStream<InferenceChunk, Error>
+    /// Answers a typed question from one forward pass, without generating text.
+    func decide(request: DecisionRequest) async throws -> DecisionResult
     func capabilities() async -> BackendCapabilities
     func metrics() async -> BackendMetrics
+}
+
+extension InferenceBackend {
+    func decide(request: DecisionRequest) async throws -> DecisionResult {
+        throw InferenceError.backendUnavailable("The \(identifier) backend cannot answer decision questions. Load a GGUF model.")
+    }
 }

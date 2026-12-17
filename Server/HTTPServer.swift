@@ -195,13 +195,13 @@ final class HTTPServer {
     private let port: UInt16
     private let apiKey: String
     private let allowLAN: Bool
-    private let inference: InferenceService
+    let inference: InferenceService
     private let inferenceDefaults: InferenceDefaults
     private let metrics: MetricsService
     private let logs: LogService
     /// Loads an installed model by ID when a chat request names a model that is not active.
     /// Returns true when that model is active afterwards.
-    private let modelLoader: (@Sendable (String) async -> Bool)?
+    let modelLoader: (@Sendable (String) async -> Bool)?
     private let modelControl: ModelControl?
     private let queue = DispatchQueue(label: "jp.localai.iphone-server.http", qos: .userInitiated)
     private var listener: NWListener?
@@ -308,7 +308,7 @@ final class HTTPServer {
                 "backend": active.backend,
                 "model": jsonValue(active.id),
                 "modalities": ["text": backend.text, "image": backend.image, "audio": backend.audio, "camera": false],
-                "features": ["streaming": backend.streaming, "tools": false, "usb_forwarding": true, "mtp": backendMetrics.multiTokenPredictionEnabled],
+                "features": ["streaming": backend.streaming, "tools": false, "decisions": backend.decisions, "usb_forwarding": true, "mtp": backendMetrics.multiTokenPredictionEnabled],
                 "context_tokens": jsonValue(backendMetrics.contextTokens), "adapter": jsonValue(backendMetrics.adapter)
             ]
             await session.sendJSON(response, status: 200)
@@ -351,6 +351,8 @@ final class HTTPServer {
             }
         case ("POST", "/v1/chat/completions"):
             await handleChat(request.body, on: session)
+        case ("POST", "/v1/systemone"):
+            await handleSystemOne(request.body, on: session)
         case ("GET", "/models"):
             await handleModelList(on: session)
         case ("POST", "/models/downloads"):
@@ -453,7 +455,7 @@ final class HTTPServer {
         await session.sendJSON(response, status: 200)
     }
 
-    private func sendError(type: String, message: String, requestID: String?, status: Int, on session: any HTTPResponseSink) async {
+    func sendError(type: String, message: String, requestID: String?, status: Int, on session: any HTTPResponseSink) async {
         var error: [String: Any] = ["type": type, "message": message]
         if let requestID { error["request_id"] = requestID }
         await session.sendJSON(["error": error], status: status)
@@ -542,8 +544,13 @@ final class HTTPServer {
         guard let value else { return NSNull() }
         return value
     }
+}
 
-    private func map(_ error: Error) -> (type: String, message: String, status: Int) {
+// MARK: - Errors
+
+extension HTTPServer {
+    /// The API error type, message and HTTP status for an error.
+    func map(_ error: Error) -> (type: String, message: String, status: Int) {
         if error is CancellationError {
             return ("generation_cancelled", "Generation was cancelled.", 499)
         }

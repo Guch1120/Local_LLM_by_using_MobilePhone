@@ -44,6 +44,11 @@ actor LlamaCppBackend: InferenceBackend {
 
     func generate(request: InferenceRequest) async throws -> AsyncThrowingStream<InferenceChunk, Error> {
         guard let runtime, loadedModel == request.model else { throw InferenceError.modelNotLoaded }
+        guard !runtime.readsWholePrompt else {
+            throw InferenceError.backendUnavailable(
+                "This is a decision model: it answers typed questions (POST /v1/systemone, or the Play tab) and cannot write text."
+            )
+        }
         let parts = request.messages.flatMap(\.parts)
         if parts.contains(where: { if case .image = $0 { return true }; return false }) && !runtime.supportsVision {
             throw InferenceError.unsupportedModality("image")
@@ -83,9 +88,23 @@ actor LlamaCppBackend: InferenceBackend {
         }
     }
 
+    func decide(request: DecisionRequest) async throws -> DecisionResult {
+        guard let runtime, loadedModel == request.model else { throw InferenceError.modelNotLoaded }
+        if !request.images.isEmpty, !runtime.supportsVision { throw InferenceError.unsupportedModality("image") }
+        // The forward pass blocks its thread for as long as it runs; keep it off the actor.
+        return try await Task.detached(priority: .userInitiated) {
+            do {
+                return try runtime.decide(request)
+            } catch let LlamaError.promptTooLong(tokens, limit) {
+                throw InferenceError.contextLengthExceeded(promptTokens: tokens, contextTokens: limit)
+            }
+        }.value
+    }
+
     func capabilities() async -> BackendCapabilities {
         BackendCapabilities(
-            text: true, image: runtime?.supportsVision ?? true, audio: runtime?.supportsAudio ?? false, streaming: true
+            text: true, image: runtime?.supportsVision ?? true, audio: runtime?.supportsAudio ?? false, streaming: true,
+            decisions: runtime?.isDecisionModel ?? false
         )
     }
 
@@ -193,17 +212,21 @@ enum LlamaLogCapture {
 /// Owns the llama.cpp model, context and optional mtmd context.
 /// Only one generation runs at a time (InferenceService enforces this).
 final class LlamaRuntime: @unchecked Sendable {
-    private let model: OpaquePointer
-    private let context: OpaquePointer
-    private let vocab: OpaquePointer
-    private let multimodal: OpaquePointer?
-    private let batchSize: Int32
+    let model: OpaquePointer
+    let context: OpaquePointer
+    let vocab: OpaquePointer
+    let multimodal: OpaquePointer?
+    let batchSize: Int32
     let contextSize: Int
     /// File name of the LoRA adapter applied to this model, if any.
     let adapterName: String?
+    /// `<arch>.decision.type` of the GGUF, nil for an ordinary language model.
+    let decisionType: String?
+    /// Attends in both directions (LiquidAI d1): the prompt must be evaluated in one batch and no text can be generated.
+    let readsWholePrompt: Bool
     /// What the KV cache holds, so a request that continues the previous conversation only evaluates
     /// what is new. `LLAMA_PROMPT_CACHE=0` or the launch argument `-llamaPromptCache 0` turns it off (to measure what it saves).
-    private var promptCache = PromptCache()
+    var promptCache = PromptCache()
     private let promptCacheEnabled = ProcessInfo.processInfo.environment["LLAMA_PROMPT_CACHE"] != "0"
         && UserDefaults.standard.string(forKey: "llamaPromptCache") != "0"
     private let chatTemplate: String?
@@ -234,13 +257,22 @@ final class LlamaRuntime: @unchecked Sendable {
         guard let model = llama_model_load_from_file(modelPath, modelParams) else {
             throw LlamaError.modelLoadFailed(LlamaLogCapture.summary())
         }
+        let architecture = Self.metadata(model, "general.architecture") ?? ""
+        let decisionType = Self.metadata(model, "\(architecture).decision.type")
+        let readsWholePrompt = Self.metadata(model, "\(architecture).attention.causal") == "false"
         let threads = Int32(max(2, min(6, ProcessInfo.processInfo.activeProcessorCount - 2)))
         var contextParams = llama_context_default_params()
         contextParams.n_ctx = UInt32(contextTokens)
         // An image's tokens are decoded in one batch, so a larger image budget needs a larger batch.
         let imageBudget = ["llamaImageMinTokens", "llamaImageMaxTokens"]
             .compactMap { UserDefaults.standard.string(forKey: $0).flatMap { Int($0) } }.max() ?? 0
-        let batch = UInt32(max(512, imageBudget + 64))
+        var batch = UInt32(max(512, imageBudget + 64))
+        if readsWholePrompt {
+            // State, images and question share one batch, and there is no conversation to leave room for.
+            batch = 2048
+            contextParams.n_ctx = batch
+            contextParams.n_outputs_max = 16
+        }
         contextParams.n_batch = batch
         contextParams.n_ubatch = batch
         contextParams.n_threads = threads
@@ -271,7 +303,8 @@ final class LlamaRuntime: @unchecked Sendable {
             // LFM3-VL's projector has no practical limit (16.7 M pixels), so a 960x1280 photo costs 1,221 tokens.
             // Capping it at 280 was as accurate on VSR, RoboSpatial and ERQA at a quarter of the time
             // (docs/2026-11-26-lfm3-vl-evaluation.md), so that is the default; a launch argument wins.
-            let architectureCap: Int32? = Self.metadata(model, "general.architecture") == "lfm3" ? 280 : nil
+            // Decision models look at every screen of a game, so they get about the same budget.
+            let architectureCap: Int32? = architecture == "lfm3" || decisionType != nil ? 280 : nil
             if let value = UserDefaults.standard.string(forKey: "llamaImageMaxTokens").flatMap({ Int32($0) }) ?? architectureCap {
                 mtmdParams.image_max_tokens = value
             }
@@ -289,21 +322,22 @@ final class LlamaRuntime: @unchecked Sendable {
         self.batchSize = Int32(llama_n_batch(context))
         self.contextSize = Int(llama_n_ctx(context))
         self.chatTemplate = llama_model_chat_template(model, nil).map { String(cString: $0) }
-        let architecture = Self.metadata(model, "general.architecture")
+        self.decisionType = decisionType
+        self.readsWholePrompt = readsWholePrompt
         self.usesGemma4Template = architecture == "gemma4"
         self.isLFM3 = architecture == "lfm3"
         self.promptPrefix = isLFM3 ? "<|startoftext|>" : ""
     }
 
-    private static func metadata(_ model: OpaquePointer, _ key: String) -> String? {
-        var buffer = [CChar](repeating: 0, count: 256)
+    static func metadata(_ model: OpaquePointer, _ key: String, capacity: Int = 256) -> String? {
+        var buffer = [CChar](repeating: 0, count: capacity)
         guard llama_model_meta_val_str(model, key, &buffer, buffer.count) >= 0 else { return nil }
         return String(cString: buffer)
     }
 
     /// Gemma 4's chat template is written out in `GemmaPromptFormatter`; every other model
     /// uses the template stored in its GGUF file.
-    private func formatPrompt(_ messages: [InferenceMessage], enableThinking: Bool?) -> (prompt: String, media: [Data]) {
+    func formatPrompt(_ messages: [InferenceMessage], enableThinking: Bool?) -> (prompt: String, media: [Data]) {
         if usesGemma4Template {
             return GemmaPromptFormatter.format(messages, mediaMarker: mediaMarker, enableThinking: enableThinking)
         }
@@ -408,9 +442,9 @@ final class LlamaRuntime: @unchecked Sendable {
     }
 
     /// Evaluates the prompt, skipping the start that the KV cache already holds.
-    private func evaluate(prompt: String, media: [Data]) throws -> Evaluation {
+    func evaluate(prompt: String, media: [Data], addSpecial: Bool = true) throws -> Evaluation {
         let memory = llama_get_memory(context)
-        let chunks = try tokenize(prompt: prompt, media: media)
+        let chunks = try tokenize(prompt: prompt, media: media, addSpecial: addSpecial)
         defer { if let chunks = chunks.handle { mtmd_input_chunks_free(chunks) } }
         let segments = chunks.segments
         let needed = segments.reduce(0) { $0 + $1.tokenCount }
@@ -488,7 +522,7 @@ final class LlamaRuntime: @unchecked Sendable {
         return position
     }
 
-    private var mediaMarker: String {
+    var mediaMarker: String {
         multimodal.flatMap { mtmd_get_marker($0) }.map { String(cString: $0) } ?? String(cString: mtmd_default_marker())
     }
 
@@ -504,12 +538,12 @@ final class LlamaRuntime: @unchecked Sendable {
     }
 
     /// `media` holds image and audio files in prompt order; mtmd tells them apart by their bytes.
-    private func tokenize(prompt: String, media: [Data]) throws -> TokenizedPrompt {
+    func tokenize(prompt: String, media: [Data], addSpecial: Bool = true) throws -> TokenizedPrompt {
         guard let multimodal else {
             // Text only: one run of tokens.
             let utf8Count = Int32(prompt.utf8.count)
             var tokens = [llama_token](repeating: 0, count: Int(utf8Count) + 16)
-            let count = llama_tokenize(vocab, prompt, utf8Count, &tokens, Int32(tokens.count), true, true)
+            let count = llama_tokenize(vocab, prompt, utf8Count, &tokens, Int32(tokens.count), addSpecial, true)
             guard count >= 0 else { throw LlamaError.tokenizeFailed(count) }
             return TokenizedPrompt(handle: nil, segments: [.text(Array(tokens.prefix(Int(count))))])
         }
@@ -532,7 +566,7 @@ final class LlamaRuntime: @unchecked Sendable {
 
         guard let chunks = mtmd_input_chunks_init() else { throw LlamaError.tokenizeFailed(-1) }
         let status: Int32 = prompt.withCString { cString in
-            var text = mtmd_input_text(text: cString, text_len: strlen(cString), add_special: true, parse_special: true)
+            var text = mtmd_input_text(text: cString, text_len: strlen(cString), add_special: addSpecial, parse_special: true)
             return bitmaps.withUnsafeMutableBufferPointer { buffer in
                 mtmd_tokenize(multimodal, chunks, &text, buffer.baseAddress, buffer.count)
             }

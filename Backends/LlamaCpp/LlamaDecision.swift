@@ -1,0 +1,138 @@
+import Foundation
+import llama
+
+/// Typed decisions: one forward pass over the state, the images and the question, then the scores of the answer
+/// labels at the last position. Nothing is generated.
+extension LlamaRuntime {
+    var isDecisionModel: Bool { decisionType != nil }
+
+    /// The size of `DecisionResult.features`. The next-token scores are a linear image of the model's last hidden state, so
+    /// a fixed, evenly spaced part of them describes what the model saw, for every model and without an embedding mode.
+    static let featureCount = 1024
+
+    func decide(_ request: DecisionRequest) throws -> DecisionResult {
+        let template = Self.metadata(model, "tokenizer.chat_template.systemone", capacity: 65_536)
+        let format = try DecisionFormat.detect(decisionType: decisionType, template: template)
+        let media = request.images.map(\.data)
+        // The evaluation below replaces whatever conversation the KV cache held.
+        promptCache.reset()
+        defer { promptCache.reset() }
+
+        var result: DecisionResult
+        if format == .chat {
+            let formatted = formatPrompt(DecisionPrompt.chatMessages(request), enableThinking: false)
+            result = try readThroughCache(prompt: formatted.prompt, media: formatted.media, addSpecial: true)
+        } else {
+            let prompt = DecisionPrompt.render(
+                request.question, state: request.state, images: media.count, format: format, mediaMarker: mediaMarker
+            )
+            result = readsWholePrompt
+                ? try readInOneBatch(prompt: prompt, media: media)
+                : try readThroughCache(prompt: prompt, media: media, addSpecial: false)
+        }
+
+        guard let pointer = llama_get_logits_ith(context, -1) else { throw LlamaError.decodeFailed(-1) }
+        let logits = UnsafeBufferPointer(start: pointer, count: Int(llama_vocab_n_tokens(vocab)))
+        let temperature = decisionTemperature(request.question.kind)
+        let scores = try DecisionPrompt.labels(for: request.question, format: format).map { texts -> Double in
+            let candidates = texts.compactMap(singleToken).map { Double(logits[Int($0)]) }
+            guard let best = candidates.max() else { throw LlamaError.tokenizeFailed(-1) }
+            return best / temperature
+        }
+        let features = request.wantsFeatures
+            ? (0..<Self.featureCount).map { logits[$0 * logits.count / Self.featureCount] } : []
+        result = DecisionResult(
+            scores: scores, features: features, promptTokens: result.promptTokens,
+            encodeMilliseconds: result.encodeMilliseconds, decodeMilliseconds: result.decodeMilliseconds
+        )
+        return result
+    }
+
+    /// For causal models: the same path as a chat prompt.
+    private func readThroughCache(prompt: String, media: [Data], addSpecial: Bool) throws -> DecisionResult {
+        let start = Date()
+        let evaluation = try evaluate(prompt: prompt, media: media, addSpecial: addSpecial)
+        return DecisionResult(
+            scores: [], promptTokens: evaluation.promptTokens, decodeMilliseconds: Date().timeIntervalSince(start) * 1000
+        )
+    }
+
+    /// For models that attend in both directions: text tokens and image embeddings go into a single batch.
+    private func readInOneBatch(prompt: String, media: [Data]) throws -> DecisionResult {
+        let chunks = try tokenize(prompt: prompt, media: media, addSpecial: false)
+        defer { if let handle = chunks.handle { mtmd_input_chunks_free(handle) } }
+        let needed = chunks.segments.reduce(0) { $0 + $1.tokenCount }
+        guard needed < Int(batchSize) else { throw LlamaError.promptTooLong(needed, Int(batchSize)) }
+        guard let batch = llama_batch_ext_init(context) else { throw LlamaError.decodeFailed(-1) }
+        defer { llama_batch_ext_free(batch) }
+
+        var position: llama_pos = 0
+        var last: Int32 = -1
+        var encodeTime = 0.0
+        for (index, segment) in chunks.segments.enumerated() {
+            switch segment {
+            case let .text(tokens):
+                for token in tokens {
+                    last = llama_batch_ext_add_token(batch, 0, token)
+                    guard last >= 0 else { throw LlamaError.decodeFailed(last) }
+                    let positions = [llama_pos](repeating: position, count: 4)
+                    _ = llama_batch_ext_set_pos(batch, last, positions)
+                    position += 1
+                }
+            case let .media(_, tokens, positions):
+                guard let multimodal, let chunk = chunks.chunk(at: index) else { throw LlamaError.decodeFailed(-1) }
+                let start = Date()
+                let status = mtmd_encode_chunk(multimodal, chunk)
+                guard status == 0, let embeddings = mtmd_get_output_embd(multimodal) else { throw LlamaError.decodeFailed(status) }
+                encodeTime += Date().timeIntervalSince(start)
+                last = try addImage(chunk, embeddings: embeddings, count: tokens, at: position, to: batch)
+                position += llama_pos(positions)
+            }
+        }
+        guard last >= 0 else { throw LlamaError.tokenizeFailed(0) }
+        _ = llama_batch_ext_set_output_logits(batch, last, true)
+        if let memory = llama_get_memory(context) { llama_memory_clear(memory, true) }
+        let start = Date()
+        let status = llama_process(context, LLAMA_PROCESS_TYPE_DECODE, batch)
+        guard status == 0 else { throw LlamaError.decodeFailed(status) }
+        llama_synchronize(context)
+        return DecisionResult(
+            scores: [], promptTokens: needed, encodeMilliseconds: encodeTime * 1000,
+            decodeMilliseconds: Date().timeIntervalSince(start) * 1000
+        )
+    }
+
+    /// Returns the batch index of the last added row.
+    private func addImage(
+        _ chunk: OpaquePointer, embeddings: UnsafeMutablePointer<Float>, count: Int, at start: llama_pos, to batch: OpaquePointer
+    ) throws -> Int32 {
+        let width = Int(llama_model_n_embd_inp(model))
+        let grid = multimodal.flatMap { mtmd_decode_use_mrope($0) ? mtmd_input_chunk_get_tokens_image(chunk) : nil }
+        var last: Int32 = -1
+        for row in 0..<count {
+            let embedding = llama_embd(data: UnsafePointer(embeddings + row * width), n_rows: 1, n_embd: width)
+            last = llama_batch_ext_add_embd(batch, 0, embedding)
+            guard last >= 0 else { throw LlamaError.decodeFailed(last) }
+            var positions = [llama_pos](repeating: start + llama_pos(row), count: 4)
+            if let grid {
+                let place = mtmd_image_tokens_get_decoder_pos(grid, start, row)
+                positions = [llama_pos(place.t), llama_pos(place.y), llama_pos(place.x), llama_pos(place.z)]
+            }
+            _ = llama_batch_ext_set_pos(batch, last, positions)
+        }
+        return last
+    }
+
+    private func singleToken(_ text: String) -> llama_token? {
+        var tokens = [llama_token](repeating: 0, count: 8)
+        let count = llama_tokenize(vocab, text, Int32(text.utf8.count), &tokens, Int32(tokens.count), false, false)
+        return count == 1 ? tokens[0] : nil
+    }
+
+    /// The calibration temperature stored with the model; 1 when it has none.
+    private func decisionTemperature(_ kind: DecisionQuestion.Kind) -> Double {
+        let architecture = Self.metadata(model, "general.architecture") ?? ""
+        let value = Self.metadata(model, "\(architecture).decision.temperature.\(kind.rawValue)").flatMap(Double.init)
+        return value.flatMap { $0 > 0 ? $0 : nil } ?? 1
+    }
+}

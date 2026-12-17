@@ -3,8 +3,8 @@ import UIKit
 
 struct MainTabView: View {
     // The `-initialTab models` launch argument opens a tab directly (see scripts/iphone/launch.sh).
-    // A tab bar holds five tabs, so the logs are opened from the Diagnostics tab.
-    @State private var selection = UserDefaults.standard.string(forKey: "initialTab") ?? "server"
+    // A tab bar holds five tabs, so Diagnostics opens from the Server tab (`-initialTab diagnostics` still works).
+    @State private var selection = Self.initialTab
 
     var body: some View {
         TabView(selection: $selection) {
@@ -20,10 +20,15 @@ struct MainTabView: View {
             SettingsView()
                 .tabItem { Label("設定", systemImage: "gearshape") }
                 .tag("settings")
-            DiagnosticsView()
-                .tabItem { Label("診断", systemImage: "waveform.path.ecg") }
-                .tag("diagnostics")
+            PlayView()
+                .tabItem { Label("プレイ", systemImage: "gamecontroller") }
+                .tag("play")
         }
+    }
+
+    private static var initialTab: String {
+        let tab = UserDefaults.standard.string(forKey: "initialTab") ?? "server"
+        return tab == "diagnostics" ? "server" : tab
     }
 }
 
