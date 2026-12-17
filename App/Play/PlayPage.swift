@@ -236,10 +236,10 @@ final class PlayPage: NSObject, ObservableObject, WKNavigationDelegate, WKScript
         const code = name.length === 1 ? (name === " " ? "Space" : "Key" + name.toUpperCase()) : name;
         const keyCode = { ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Enter: 13, " ": 32, Escape: 27 }[name]
           || (name.length === 1 ? name.toUpperCase().charCodeAt(0) : 0);
-        const targets = [document.activeElement || document.body, document, window];
+        // One event at the focused element: it bubbles to the document and the window, where games listen.
+        const target = document.activeElement || document.body || document.documentElement;
         for (const type of ["keydown", "keyup"]) {
-          const event = new KeyboardEvent(type, { key: name, code, keyCode, which: keyCode, bubbles: true, cancelable: true });
-          for (const t of targets) { try { if (t) t.dispatchEvent(event); } catch (e) {} if (event.cancelBubble) break; }
+          try { target.dispatchEvent(new KeyboardEvent(type, { key: name, code, keyCode, which: keyCode, bubbles: true, cancelable: true })); } catch (e) {}
         }
         for (const frame of document.querySelectorAll("iframe, frame")) {
           try { frame.contentWindow.postMessage({ localAIPlay: token, key: name }, "*"); } catch (e) {}
