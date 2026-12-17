@@ -351,7 +351,7 @@ final class HTTPServer {
             }
         case ("POST", "/v1/chat/completions"):
             await handleChat(request.body, on: session)
-        case ("POST", "/v1/systemone"):
+        case ("POST", "/v1/systemone"), ("POST", "/v1/decisions"):
             await handleSystemOne(request.body, on: session)
         case ("GET", "/models"):
             await handleModelList(on: session)

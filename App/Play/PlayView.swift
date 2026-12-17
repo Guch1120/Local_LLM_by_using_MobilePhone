@@ -7,22 +7,12 @@ struct PlayView: View {
     @State private var addressText = ""
     @State private var editing: PlayProfile?
     @State private var showsDetails = false
-    @FocusState private var addressFocused: Bool
 
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                addressBar
-                ZStack(alignment: .top) {
-                    PlayWebView(page: controller.page)
-                    if let error = controller.page.loadError {
-                        Text(error)
-                            .font(.footnote)
-                            .padding(8)
-                            .background(.orange.opacity(0.9), in: RoundedRectangle(cornerRadius: 8))
-                            .padding(8)
-                    }
-                }
+                PlayAddressBar(page: controller.page, text: $addressText)
+                PlayWebView(page: controller.page)
                 panel
             }
             .navigationTitle(controller.profile?.name ?? "プレイ")
@@ -43,31 +33,7 @@ struct PlayView: View {
             await controller.attach(appState)
             addressText = controller.profile?.address ?? ""
         }
-        .onChange(of: controller.page.address) { _, address in
-            if !addressFocused { addressText = address }
-        }
         .onDisappear { controller.stop() }
-    }
-
-    private var addressBar: some View {
-        HStack(spacing: 8) {
-            TextField("URL を入力（例: https://play2048.co）", text: $addressText)
-                .textFieldStyle(.roundedBorder)
-                .keyboardType(.URL)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .submitLabel(.go)
-                .focused($addressFocused)
-                .onSubmit { controller.page.open(addressText) }
-            if controller.page.loading {
-                ProgressView()
-            } else {
-                Button { controller.page.reload() } label: { Image(systemName: "arrow.clockwise") }
-                    .accessibilityLabel("再読み込み")
-            }
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
     }
 
     @ToolbarContentBuilder
@@ -179,6 +145,45 @@ struct PlayView: View {
             parts.append(controller.networkActive ? "学習済みの補正あり" : "モデルのみ")
         }
         return parts.joined(separator: " · ")
+    }
+}
+
+/// The address field, which follows the page as it navigates, and the page's load errors.
+private struct PlayAddressBar: View {
+    @ObservedObject var page: PlayPage
+    @Binding var text: String
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        VStack(spacing: 4) {
+            HStack(spacing: 8) {
+                TextField("URL を入力（例: https://play2048.co）", text: $text)
+                    .textFieldStyle(.roundedBorder)
+                    .keyboardType(.URL)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .submitLabel(.go)
+                    .focused($focused)
+                    .onSubmit { page.open(text) }
+                if page.loading {
+                    ProgressView()
+                } else {
+                    Button { page.reload() } label: { Image(systemName: "arrow.clockwise") }
+                        .accessibilityLabel("再読み込み")
+                }
+            }
+            if let error = page.loadError {
+                Text(error)
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .onChange(of: page.address) { _, address in
+            if !focused { text = address }
+        }
     }
 }
 

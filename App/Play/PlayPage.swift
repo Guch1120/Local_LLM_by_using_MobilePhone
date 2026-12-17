@@ -24,7 +24,10 @@ final class PlayPage: NSObject, ObservableObject, WKNavigationDelegate, WKScript
         configuration.allowsInlineMediaPlayback = true
         configuration.mediaTypesRequiringUserActionForPlayback = []
         configuration.websiteDataStore = .default()
+        // The web view copies its configuration when it is created, so the controller is set before; scripts and
+        // handlers added to the same controller later still apply.
         let controller = WKUserContentController()
+        configuration.userContentController = controller
         webView = WKWebView(frame: .zero, configuration: configuration)
         super.init()
         controller.addUserScript(WKUserScript(
@@ -33,7 +36,6 @@ final class PlayPage: NSObject, ObservableObject, WKNavigationDelegate, WKScript
         ))
         // A weak proxy: the content controller would otherwise keep this object alive forever.
         controller.add(WeakMessageHandler(self), name: "localAIPlay")
-        webView.configuration.userContentController = controller
         webView.navigationDelegate = self
         webView.allowsBackForwardNavigationGestures = true
         webView.scrollView.contentInsetAdjustmentBehavior = .never
