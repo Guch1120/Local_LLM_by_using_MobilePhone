@@ -90,6 +90,13 @@ final class PlayController: ObservableObject {
         network = await store.network(profile.id)
         report = nil
         choices = []
+        // The counts on screen belong to one game.
+        steps = 0
+        games = 0
+        recentScores = []
+        score = nil
+        lastMilliseconds = nil
+        status = ""
         await refreshNetworkState()
     }
 

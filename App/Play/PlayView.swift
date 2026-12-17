@@ -109,22 +109,22 @@ struct PlayView: View {
                 }
             }
             .controlSize(.small)
-            if !controller.choices.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        ForEach(controller.choices) { choice in
-                            Text("\(choice.id) \(Int((choice.probability * 100).rounded()))%")
-                                .font(.caption.monospacedDigit())
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(
-                                    (choice.chosen ? Color.accentColor : Color.secondary).opacity(0.1 + 0.5 * choice.probability),
-                                    in: Capsule()
-                                )
-                        }
+            // Always the same height, so the page does not change size when the first choice arrives.
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(controller.choices) { choice in
+                        Text("\(choice.id) \(Int((choice.probability * 100).rounded()))%")
+                            .font(.caption.monospacedDigit())
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(
+                                (choice.chosen ? Color.accentColor : Color.secondary).opacity(0.1 + 0.5 * choice.probability),
+                                in: Capsule()
+                            )
                     }
                 }
             }
+            .frame(height: 22)
             Text(summary)
                 .font(.caption)
                 .foregroundStyle(.secondary)
