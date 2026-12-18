@@ -678,7 +678,12 @@ extension PlayController {
     /// Reads every saved screen that the current model has not read yet, then trains the networks from scratch: the one that
     /// corrects the model, when a model that reads images is loaded, and the fast mode's, which needs no model.
     private func train(_ profile: PlayProfile, gridOnly: Bool = false) async {
-        let model = gridOnly ? nil : await appState?.loadedDecisionModel().flatMap { $0.image ? $0 : nil }
+        let loaded = await appState?.loadedDecisionModel().flatMap { $0.image ? $0 : nil }
+        let model = gridOnly ? nil : loaded
+        // With observations, the fast mode copies the model's choices; these are saved under this key.
+        var teacher = profile.observations.isEmpty ? nil : loaded.map {
+            featureKey(model: $0.id, engine: profile.neuralEngineModel.isEmpty ? nil : profile.neuralEngineModel, profile)
+        } ?? ""
         var records = await store.records(profile.id).filter { record in profile.actions.contains { $0.id == record.action } }
         trainingProgress = 0
         defer { trainingProgress = nil }
@@ -688,6 +693,7 @@ extension PlayController {
             let engine = await neuralEngineForTraining(profile)
             let key = featureKey(model: model.id, engine: engine, profile)
             guard await readMissing(&records, key: key, model: (model.id, engine), profile) else { return }
+            if teacher != nil { teacher = key }
             var samples: [PolicySample] = []
             for (index, record) in records.enumerated() where weights[index] != 0 && record.featureKey == key {
                 guard let action = profile.actions.firstIndex(where: { $0.id == record.action }),
@@ -710,17 +716,7 @@ extension PlayController {
                 messages.append("モデルの補正 \(samples.count) 件")
             }
         }
-        // The fast mode's network: every saved feature file ends with the colour grid.
-        var gridSamples: [PolicySample] = []
-        let silent = [Float](repeating: 0, count: profile.actions.count)
-        for (index, record) in records.enumerated() where weights[index] != 0 {
-            guard let action = profile.actions.firstIndex(where: { $0.id == record.action }),
-                  let features = await store.features(record.id, profile.id), features.count >= PixelGrid.count else { continue }
-            gridSamples.append(PolicySample(
-                features: Array(features.suffix(PixelGrid.count)), prior: silent, action: action, weight: weights[index],
-                demonstration: record.source == .human
-            ))
-        }
+        let gridSamples = await gridSamples(records, weights: weights, teacher: teacher, profile)
         if gridSamples.count >= 10 {
             status = "高速モード用に学習中（\(gridSamples.count) 件）"
             let name = Self.gridNetworkName
@@ -746,6 +742,46 @@ extension PlayController {
     private func recordTraining(_ run: TrainingRun, _ profile: PlayProfile) async {
         try? await store.appendTraining(run, to: profile.id)
         if self.profile?.id == profile.id { trainingHistory.append(run) }
+    }
+
+    /// Examples for the fast mode's network, which reads only the colour grid that ends every saved feature file. Without
+    /// observations it learns what was played, weighted by how it went. With them, the model told what they found is the
+    /// better player, so the network copies the model's choice on every screen the model has read under `teacher`
+    /// (a person's demonstrations still count as such), and new screens that the fast mode reaches are read and copied
+    /// at the next full training.
+    private func gridSamples(
+        _ records: [PlayRecord], weights: [Float], teacher: String?, _ profile: PlayProfile
+    ) async -> [PolicySample] {
+        let silent = [Float](repeating: 0, count: profile.actions.count)
+        var samples: [PolicySample] = []
+        for (index, record) in records.enumerated() {
+            let human = record.source == .human
+            var action = profile.actions.firstIndex { $0.id == record.action }
+            var weight = weights[index]
+            if let teacher, !human {
+                guard record.featureKey == teacher, record.prior.count == profile.actions.count else { continue }
+                action = record.prior.indices.max { record.prior[$0] < record.prior[$1] }
+                weight = 1
+            }
+            guard weight != 0, let action, let features = await store.features(record.id, profile.id),
+                  features.count >= PixelGrid.count else { continue }
+            samples.append(PolicySample(
+                features: Array(features.suffix(PixelGrid.count)), prior: silent, action: action, weight: weight,
+                demonstration: human
+            ))
+        }
+        guard teacher != nil else { return samples }
+        // The model mostly stays put: every choice gets the same total weight, so that the rare escapes are learnt too.
+        var counts = [Float](repeating: 0, count: profile.actions.count)
+        for sample in samples where !sample.demonstration { counts[sample.action] += 1 }
+        let total = counts.reduce(0, +)
+        return samples.map { sample in
+            guard !sample.demonstration else { return sample }
+            let balance = min(5, max(0.2, total / (Float(counts.count) * counts[sample.action])))
+            return PolicySample(
+                features: sample.features, prior: sample.prior, action: sample.action, weight: balance, demonstration: false
+            )
+        }
     }
 
     /// Lets the model read the saved screens it has not read; false when it stops answering or training is stopped.
