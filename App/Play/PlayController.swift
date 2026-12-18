@@ -333,7 +333,8 @@ extension PlayController {
         status = "ゲームオーバー（\(games) 回目）。次のゲームを始めます。"
         if profile.trainsAutomatically {
             mode = .training
-            await train(profile)
+            // In the fast mode, waiting for the model to read the new screens would stop the play for seconds.
+            await train(profile, gridOnly: fastActive)
             guard !Task.isCancelled else { return }
             mode = .playing
             let model = await usableModel()
@@ -490,8 +491,8 @@ extension PlayController {
 
     /// Reads every saved screen that the current model has not read yet, then trains the networks from scratch: the one that
     /// corrects the model, when a model that reads images is loaded, and the fast mode's, which needs no model.
-    private func train(_ profile: PlayProfile) async {
-        let model = await appState?.loadedDecisionModel().flatMap { $0.image ? $0 : nil }
+    private func train(_ profile: PlayProfile, gridOnly: Bool = false) async {
+        let model = gridOnly ? nil : await appState?.loadedDecisionModel().flatMap { $0.image ? $0 : nil }
         var records = await store.records(profile.id).filter { record in profile.actions.contains { $0.id == record.action } }
         trainingProgress = 0
         defer { trainingProgress = nil }
@@ -549,7 +550,7 @@ extension PlayController {
             status = "学習に使える記録が足りません（10 件未満）。デモを記録するか、スコアやゲームオーバーを取れるようにしてください。"
         } else {
             status = "学習しました（" + messages.joined(separator: "・") + "）。"
-                + (model == nil ? "モデルが読み込まれていないため、モデルの補正は学習していません。" : "")
+                + (model == nil && !gridOnly ? "モデルが読み込まれていないため、モデルの補正は学習していません。" : "")
         }
     }
 

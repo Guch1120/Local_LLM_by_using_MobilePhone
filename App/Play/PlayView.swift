@@ -109,8 +109,9 @@ struct PlayView: View {
                         .buttonStyle(.borderedProminent)
                     Button { controller.startRecording() } label: { Label("自分で操作", systemImage: "record.circle") }
                         .buttonStyle(.bordered)
-                    Button { controller.tryOnce() } label: { Label("試す", systemImage: "eye") }
+                    Button { controller.tryOnce() } label: { Image(systemName: "eye") }
                         .buttonStyle(.bordered)
+                        .accessibilityLabel("試す")
                         .accessibilityHint("今の画面でモデルが選ぶ操作を表示します。操作はしません。")
                     Spacer(minLength: 0)
                     Button { controller.startTraining() } label: { Label("学習", systemImage: "brain") }
@@ -140,6 +141,8 @@ struct PlayView: View {
                 }
             }
             .controlSize(.small)
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
             // Always the same height, so the page does not change size when the first choice arrives.
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
