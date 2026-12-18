@@ -259,5 +259,10 @@ final class PlayProfileTests: XCTestCase {
         XCTAssertEqual(bare.threshold, 0)
         XCTAssertEqual(bare.sentence(for: 1), "")
         XCTAssertEqual(PlayObservation("Q | yes |  | x").threshold, 0)
+        let learned = PlayObservation("Q | yes | | 0.37 | learned")
+        XCTAssertTrue(learned.learned)
+        XCTAssertEqual(learned.keyLine, "Q | yes | | 0.37")
+        XCTAssertFalse(full.learned)
+        XCTAssertEqual(full.keyLine, "Is a car ahead? | A car is ahead. | The lane is clear. | 0.4")
     }
 }

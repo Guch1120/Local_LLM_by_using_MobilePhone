@@ -244,15 +244,20 @@ extension PlayProfile {
     }
 }
 
-/// One observation of a game: `question | sentence when yes | sentence when no | threshold`. Everything after the
-/// question may be left out. The model's yes score minus its no score is compared with the threshold (0 when left out)
-/// to pick the sentence, which joins the situation of the action question; the difference itself is a feature of the
-/// learned correction. Models lean towards yes or no differently for each question, hence the threshold.
+/// One observation of a game: `question | sentence when yes | sentence when no | threshold | learned`. Everything after
+/// the question may be left out. The model's yes score minus its no score is compared with the threshold (0 when left
+/// out) to pick the sentence, which joins the situation of the action question; the difference itself is a feature of
+/// the learned correction. Models lean towards yes or no differently for each question, hence the threshold.
+/// `learned` lets a small network on the colour grid answer during play instead of the model, once it has learnt the
+/// model's answers on the saved screens: for what the grid shows plainly (which lane), it saves a model pass.
 struct PlayObservation: Equatable, Sendable {
     let question: String
     let yes: String
     let no: String
     let threshold: Float
+    let learned: Bool
+    /// The line without the `learned` field: whether a network answers does not change what the model was asked.
+    let keyLine: String
 
     init(_ line: String) {
         let parts = line.split(separator: "|", omittingEmptySubsequences: false)
@@ -261,6 +266,12 @@ struct PlayObservation: Equatable, Sendable {
         yes = parts.count > 1 ? parts[1] : ""
         no = parts.count > 2 ? parts[2] : ""
         threshold = parts.count > 3 ? Float(parts[3]) ?? 0 : 0
+        learned = parts.count > 4 && parts[4].lowercased() == "learned"
+        if parts.count > 4, let bar = line.lastIndex(of: "|") {
+            keyLine = String(line[..<bar]).trimmingCharacters(in: .whitespaces)
+        } else {
+            keyLine = line
+        }
     }
 
     /// The sentence for a yes-minus-no score; empty when there is none for that side.
