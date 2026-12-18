@@ -12,7 +12,7 @@ import torch.nn.functional as F
 
 from d1torch import D1, rope_tables
 
-SCALE = 16.0  # norms square x / SCALE, so a sum over 2048 channels stays far inside fp16
+CALIBRATING = False  # while True, every Norm records the largest value it sees
 
 
 def conv(w):  # (out, in) -> 1x1 conv
@@ -21,9 +21,25 @@ def conv(w):  # (out, in) -> 1x1 conv
     return c
 
 
-def norm(x, w, dim=1):
-    xs = x * (1.0 / SCALE)
-    return xs * torch.rsqrt(xs.pow(2).mean(dim, keepdim=True) + 1e-5 / SCALE**2) * w
+class Norm(nn.Module):
+    """RMS norm over channels that stays inside fp16 on the Neural Engine. The Neural Engine flushes subnormal fp16
+    values (below 6e-5) to zero, so squaring small activations loses them, and a sum of large squares overflows. x is
+    divided by a scale fixed per site (half the largest value seen on calibration inputs) before squaring."""
+
+    def __init__(self, w):
+        super().__init__()
+        self.register_buffer("w", w.reshape(1, -1, 1, 1).clone())
+        self.register_buffer("scale", torch.tensor(1.0))
+        self.peak = 0.0
+
+    def calibrate(self):
+        self.scale.fill_(max(self.peak / 2, 1e-3))
+
+    def forward(self, x):
+        if CALIBRATING:
+            self.peak = max(self.peak, x.abs().max().item())
+        xs = x / self.scale
+        return xs * torch.rsqrt(xs.pow(2).mean(1, keepdim=True) + 1e-5 / self.scale**2) * self.w
 
 
 class Mix(nn.Module):
@@ -34,8 +50,7 @@ class Mix(nn.Module):
         cv = lambda lin: conv(lin.weight.data)
         if self.attention:
             self.q, self.k, self.v, self.o, self.g = cv(m.q), cv(m.k), cv(m.v), cv(m.o), cv(m.gate)
-            self.register_buffer("qn", m.q_norm.weight.data.view(1, -1, 1, 1).clone())
-            self.register_buffer("kn", m.k_norm.weight.data.view(1, -1, 1, 1).clone())
+            self.qn, self.kn = Norm(m.q_norm.weight.data), Norm(m.k_norm.weight.data)
             cos, sin = (cos_swa, sin_swa) if m.swa else (cos_full, sin_full)
             self.register_buffer("cos", cos)
             self.register_buffer("sin", sin)
@@ -59,11 +74,11 @@ class Mix(nn.Module):
             return self.out(c * y)
         mask = mask_swa if self.swa else mask_full
         q, k, v = self.q(x).split(self.dim, 1), self.k(x).split(self.dim, 1), self.v(x).split(self.dim, 1)
-        k = [self.rope(norm(t, self.kn)) for t in k]
+        k = [self.rope(self.kn(t)) for t in k]
         gate = torch.sigmoid(self.g(x))
         heads = []
         for h, qh in enumerate(q):
-            qh = self.rope(norm(qh, self.qn))
+            qh = self.rope(self.qn(qh))
             kh, vh = k[h * self.kv // self.heads], v[h * self.kv // self.heads]
             w = torch.einsum("bchq,bckh->bkhq", qh, kh.transpose(2, 3)) * (self.dim ** -0.5) + mask
             w = w.softmax(1)
@@ -75,15 +90,14 @@ class Layer(nn.Module):
     def __init__(self, block, *rope):
         super().__init__()
         self.mix = Mix(block, *rope)
-        cw = lambda n: n.weight.data.view(1, -1, 1, 1).clone()
         for name in ("norm", "post", "ffn_norm", "ffn_post"):
-            self.register_buffer(name, cw(getattr(block, name)))
+            setattr(self, name, Norm(getattr(block, name).weight.data))
         self.up, self.gate, self.down = conv(block.up.weight.data), conv(block.gate.weight.data), conv(block.down.weight.data)
 
     def forward(self, x, mf, ms):
-        x = x + norm(self.mix(norm(x, self.norm), mf, ms), self.post)
-        h = norm(x, self.ffn_norm)
-        return x + norm(self.down(F.silu(self.gate(h)) * self.up(h)), self.ffn_post)
+        x = x + self.post(self.mix(self.norm(x), mf, ms))
+        h = self.ffn_norm(x)
+        return x + self.ffn_post(self.down(F.silu(self.gate(h)) * self.up(h)))
 
 
 class Chunk(nn.Module):
@@ -98,7 +112,7 @@ class Chunk(nn.Module):
         if self.first:
             self.embed = nn.Embedding.from_pretrained(d1.embed.clone())
         if self.final:
-            self.register_buffer("onorm", d1.norm.weight.data.view(1, -1, 1, 1).clone())
+            self.onorm = Norm(d1.norm.weight.data)
             self.head = conv(d1.embed[rows].clone())
 
     def run(self, x, mf, ms, last):
@@ -107,7 +121,7 @@ class Chunk(nn.Module):
         if not self.final:
             return x
         h = (x * last).sum(3, keepdim=True)
-        return self.head(norm(h, self.onorm))
+        return self.head(self.onorm(h))
 
 
 class FirstChunk(Chunk):
