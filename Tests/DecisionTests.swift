@@ -27,6 +27,22 @@ final class DecisionTests: XCTestCase {
         XCTAssertEqual(prompt.components(separatedBy: "<|im_end|>").count, 3)
     }
 
+    func testOneJevPromptFollowsFlidesLayout() {
+        XCTAssertEqual(DecisionFormat.detect(decisionType: nil, template: nil, name: "OneJev1.6 0.8B"), .oneJev)
+        let move = DecisionQuestion(id: "m", kind: .choice, instructions: "Which move?", options: [
+            .init(key: "left", description: "go \"left\""), .init(key: "stay", description: nil)
+        ])
+        let prompt = DecisionPrompt.render(move, state: "A game.", images: 1, format: .oneJev, mediaMarker: "<img>")
+        XCTAssertEqual(prompt, "<|im_start|>system\nApply the question to the state. Choose exactly one of the listed options. "
+            + "Respond with only its uppercase letter, with no explanation or reasoning.<|im_end|>\n<|im_start|>user\n"
+            + "<state>\n{\n  \"context\": \"A game.\",\n  \"screen\": \"<img>\"\n}\n</state>\n\n"
+            + "Question: Which move?\n\nOptions:\nA. left: go \"left\"\nB. stay\n\nAnswer with one letter: A, B."
+            + "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n")
+        let over = DecisionPrompt.render(.yesNo(id: "o", "Is it over?"), state: nil, images: 0, format: .oneJev, mediaMarker: "<img>")
+        XCTAssertTrue(over.contains("<state>\n\n</state>\n\nQuestion: Is it over?\n\nOptions:\nA. yes: the statement is true"))
+        XCTAssertEqual(DecisionPrompt.labels(for: move, format: .oneJev), [["A", " A"], ["B", " B"]])
+    }
+
     func testFormatIsDetectedFromMetadata() throws {
         XCTAssertEqual(DecisionFormat.detect(decisionType: nil, template: nil), .chat)
         XCTAssertEqual(DecisionFormat.detect(decisionType: "lfm3-d1", template: "Reply with the option code only."), .lfmD1)

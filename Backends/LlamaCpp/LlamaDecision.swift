@@ -12,7 +12,8 @@ extension LlamaRuntime {
 
     func decide(_ request: DecisionRequest) throws -> DecisionResult {
         let template = Self.metadata(model, "tokenizer.chat_template.systemone", capacity: 65_536)
-        let format = DecisionFormat.detect(decisionType: decisionType, template: template)
+        let name = Self.metadata(model, "general.name") ?? Self.metadata(model, "general.basename")
+        let format = DecisionFormat.detect(decisionType: decisionType, template: template, name: name)
         let architecture = Self.metadata(model, "general.architecture") ?? ""
         if format == .chat, let decisionType, Self.metadata(model, "\(architecture).decision.block_count") != nil {
             // d1-omni, clef, laya and similar models score options with a head of their own, not with next-token scores.

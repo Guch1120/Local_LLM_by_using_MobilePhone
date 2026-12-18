@@ -7,14 +7,17 @@ enum DecisionFormat: Equatable, Sendable {
     case lfmD1
     /// Jev-Vision and other `openjev` models that use its template.
     case jevVision
+    /// OneJev (OmniJev): ordinary Qwen3.5 GGUFs without decision metadata, found by their name; Flide's
+    /// `onejev-labels-v2` layout, read from the answer letter.
+    case oneJev
     /// Any other model, ordinary chat models and decision types this app has no layout for: the same question through its
     /// chat template, read from the first answer letter.
     case chat
 
     private static let d1Types: Set<String> = ["lfm3-d1", "lfm2-d1"]
 
-    static func detect(decisionType: String?, template: String?) -> DecisionFormat {
-        guard let decisionType else { return .chat }
+    static func detect(decisionType: String?, template: String?, name: String? = nil) -> DecisionFormat {
+        guard let decisionType else { return name?.lowercased().contains("onejev") == true ? .oneJev : .chat }
         if d1Types.contains(decisionType) { return .lfmD1 }
         if decisionType == "openjev", template?.contains("Judge the image using the supplied context.") == true {
             return .jevVision
@@ -38,7 +41,9 @@ enum DecisionPrompt {
     /// The texts whose next-token score stands for each option. An option's score is the highest of its texts.
     static func labels(for question: DecisionQuestion, format: DecisionFormat) -> [[String]] {
         question.options.enumerated().map { index, option in
-            guard format == .lfmD1 else { return format == .chat ? [letters[index], " " + letters[index]] : [letters[index]] }
+            guard format == .lfmD1 else {
+                return format == .jevVision ? [letters[index]] : [letters[index], " " + letters[index]]
+            }
             switch question.kind {
             case .choice: return [letters[index], " " + letters[index]]
             case .score: return [option.key]
@@ -64,9 +69,75 @@ enum DecisionPrompt {
             return "<|im_start|>system\n" + jevSystem + "<|im_end|>\n<|im_start|>user\n" + media
                 + body(state: state, instructions: instructions, options: options)
                 + "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\nAnswer:\n"
+        case .oneJev:
+            return "<|im_start|>system\n" + oneJevSystem + "<|im_end|>\n<|im_start|>user\n"
+                + oneJevState(state, images: images, mediaMarker: mediaMarker)
+                + oneJevQuestion(question.kind, instructions: instructions, options: options)
+                + "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
         case .chat:
             return media + body(state: state, instructions: instructions, options: options)
         }
+    }
+
+    private static let oneJevSystem = "Apply the question to the state. Choose exactly one of the listed options. "
+        + "Respond with only its uppercase letter, with no explanation or reasoning."
+
+    /// OneJev reads the screens inside the state, where a placeholder of a JSON state stands for each: `"screen": <image>`.
+    private static func oneJevState(_ state: String?, images: Int, mediaMarker: String) -> String {
+        guard images > 0 else { return state.map { "<state>\n\($0)\n</state>\n\n" } ?? "<state>\n\n</state>\n\n" }
+        var fields: [String] = []
+        if let state { fields.append("  \"context\": " + jsonString(state)) }
+        for index in 0..<images {
+            fields.append("  \"" + (images == 1 ? "screen" : "screen \(index + 1)") + "\": \"" + mediaMarker + "\"")
+        }
+        return "<state>\n{\n" + fields.joined(separator: ",\n") + "\n}\n</state>\n\n"
+    }
+
+    private static func oneJevQuestion(_ kind: DecisionQuestion.Kind, instructions: String, options: [DecisionQuestion.Option]) -> String {
+        let lines = options.enumerated().map { index, option -> String in
+            let name: String, description: String?
+            switch kind {
+            case .choice:
+                (name, description) = (option.key, option.description)
+            case .noul:
+                let yes = option.key == "true"
+                name = yes ? "yes" : "no"
+                description = option.description ?? (yes ? "the statement is true / the answer is yes" : "the statement is false / the answer is no")
+            case .score:
+                (name, description) = ("level \(option.key)", option.description)
+            }
+            return "\(letters[index]). \(name)" + (description.map { $0.isEmpty ? "" : ": \($0)" } ?? "")
+        }
+        let fallback: String
+        switch kind {
+        case .choice: fallback = "Which option applies to the state?"
+        case .noul: fallback = "Is the statement true, or is the answer to the question yes?"
+        case .score: fallback = "Which level describes the state?"
+        }
+        return (kind == .score ? "Rate the state: " : "Question: ") + (instructions.isEmpty ? fallback : instructions)
+            + "\n\nOptions:\n" + lines.joined(separator: "\n")
+            + "\n\nAnswer with one letter: " + letters.prefix(options.count).joined(separator: ", ") + "."
+    }
+
+    /// A JSON string literal, as Python's json.dumps(ensure_ascii=False) writes it.
+    private static func jsonString(_ text: String) -> String {
+        var out = "\""
+        for scalar in text.unicodeScalars {
+            switch scalar {
+            case "\"": out += "\\\""
+            case "\\": out += "\\\\"
+            case "\n": out += "\\n"
+            case "\r": out += "\\r"
+            case "\t": out += "\\t"
+            default:
+                if scalar.value < 0x20 {
+                    out += String(format: "\\u%04x", scalar.value)
+                } else {
+                    out.unicodeScalars.append(scalar)
+                }
+            }
+        }
+        return out + "\""
     }
 
     /// The messages for a model without a decision format; its own chat template is applied by the backend.
