@@ -10,6 +10,19 @@ struct PlayProfileEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State private var confirmsErase = false
 
+    /// Core ML models copied to Application Support/CoreML (scripts/coreml), plus the profile's own choice if it is gone.
+    private var neuralEngineModels: [String] {
+        #if arch(arm64)
+        var names = NeuralEngineModel.folders().map(\.lastPathComponent)
+        #else
+        var names: [String] = []
+        #endif
+        if !profile.neuralEngineModel.isEmpty, !names.contains(profile.neuralEngineModel) {
+            names.append(profile.neuralEngineModel)
+        }
+        return names
+    }
+
     var body: some View {
         NavigationStack {
             Form {
@@ -36,6 +49,10 @@ struct PlayProfileEditor: View {
                     }
                     Toggle("高速モード（学習した小さなネットワークだけで操作）", isOn: $profile.fastMode)
                     Toggle("学習した補正を使う（オフでモデルだけと比較）", isOn: $profile.usesLearning)
+                    Picker("判断の計算", selection: $profile.neuralEngineModel) {
+                        Text("GPU（llama.cpp）").tag("")
+                        ForEach(neuralEngineModels, id: \.self) { Text("Neural Engine（\($0)）").tag($0) }
+                    }
                     VStack(alignment: .leading) {
                         Text("ランダムな操作の割合 \(Int(profile.exploration * 100))%" + (profile.exploration >= 1 ? "（比較用のランダム操作）" : ""))
                         Slider(value: $profile.exploration, in: 0...1, step: 0.01)

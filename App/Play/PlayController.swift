@@ -244,7 +244,7 @@ extension PlayController {
             status = "高速モードは学習のあとで使えます。今回はモデルで操作します。"
             try? await Task.sleep(for: .seconds(2))
         }
-        status = fast == nil ? "プレイ中（\(model.id)）" : "プレイ中（高速モード）"
+        let (engine, label) = await prepareNeuralEngine(profile, model: model.id, fast: fast != nil)
         playing: while !Task.isCancelled, mode == .playing {
             let started = Date()
             game.lap("pause", at: started)
@@ -270,7 +270,7 @@ extension PlayController {
             let over = await gameIsOver(stalled, profile, image: shot.jpeg, model: fast == nil || model.image ? model.id : nil)
             game.lap("over")
             if over {
-                await endGame(game, last: previous?.record, gesture: gesture, profile, model: fast == nil ? model.id : nil, score: lastScore)
+                await endGame(game, last: previous?.record, gesture: gesture, profile, model: fast == nil ? label : nil, score: lastScore)
                 (previous, game) = (nil, GameTracker())
                 lastScore = await readScore(profile)
                 continue
@@ -282,7 +282,7 @@ extension PlayController {
                 ? network.flatMap { $0.featureKey == key && $0.actions == profile.actionIDs ? $0 : nil } : nil
             networkActive = actionNetwork != nil
             let prior: [Float], features: [Float], scores: [Double]
-            switch await decide(profile, jpeg: shot.jpeg, grid: grid, model: model.id, fast: currentFast, network: actionNetwork) {
+            switch await decide(profile, jpeg: shot.jpeg, grid: grid, Choice(model.id, engine, currentFast, actionNetwork)) {
             case let .chosen(chosenPrior, chosenFeatures, chosenScores):
                 (prior, features, scores) = (chosenPrior, chosenFeatures, chosenScores)
             case .busy:
@@ -355,18 +355,53 @@ extension PlayController {
     }
 
     /// Scores the actions for one screen: with the fast mode's network alone, or with the model and the learned correction.
-    private func decide(
-        _ profile: PlayProfile, jpeg: Data, grid: [Float], model: String, fast: PolicyNetwork?, network: PolicyNetwork?
-    ) async -> Decision {
+    /// What makes a decision: the model (and the Neural Engine model that runs its language model, if any), or the fast
+    /// network; and the network that corrects the model.
+    private struct Choice {
+        var model: String
+        var engine: String?
+        var fast: PolicyNetwork?
+        var network: PolicyNetwork?
+
+        init(_ model: String, _ engine: String?, _ fast: PolicyNetwork?, _ network: PolicyNetwork?) {
+            (self.model, self.engine, self.fast, self.network) = (model, engine, fast, network)
+        }
+    }
+
+    /// Loads the profile's Core ML model on the Neural Engine and shows what plays. Returns the model's folder name
+    /// (nil for llama.cpp alone, the fast mode, or a failed load) and the name the game history keeps.
+    private func prepareNeuralEngine(_ profile: PlayProfile, model: String, fast: Bool) async -> (String?, String) {
+        var engine: String?
+        #if arch(arm64)
+        let name = profile.neuralEngineModel
+        if !fast, !name.isEmpty {
+            status = "Neural Engine のモデル「\(name)」を準備しています（初回は端末上のコンパイルに数分かかります）…"
+            do {
+                try await NeuralEngineLanguageModel.shared.prepare(name)
+                engine = name
+            } catch {
+                status = "Neural Engine のモデルを読み込めませんでした。llama.cpp で続けます: \(error.localizedDescription)"
+                try? await Task.sleep(for: .seconds(2))
+            }
+        }
+        #endif
+        let label = engine == nil ? model : "\(model) + Neural Engine"
+        status = fast ? "プレイ中（高速モード）" : "プレイ中（\(label)）"
+        return (engine, label)
+    }
+
+    private func decide(_ profile: PlayProfile, jpeg: Data, grid: [Float], _ choice: Choice) async -> Decision {
         (lastEncodeMilliseconds, lastDecodeMilliseconds) = (0, 0)
+        let (model, fast, network) = (choice.model, choice.fast, choice.network)
         if let fast {
             let silent = [Float](repeating: 0, count: profile.actions.count)
             return .chosen(prior: silent, features: grid, scores: fast.scores(features: grid, prior: silent))
         }
-        let request = DecisionRequest(
+        var request = DecisionRequest(
             id: UUID().uuidString, model: model, state: profile.situation,
             images: [ImageInput(data: jpeg, mimeType: "image/jpeg")], question: question(profile), wantsFeatures: true
         )
+        request.neuralEngineModel = choice.engine
         let result: DecisionResult
         do {
             result = try await appState?.decideOnDevice(request) ?? DecisionResult(scores: [])

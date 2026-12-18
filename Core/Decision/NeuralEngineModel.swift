@@ -159,6 +159,71 @@ enum NeuralEngineModel {
     }
 }
 
+/// A converted model kept loaded for play: the language model of a decision runs on it instead of llama.cpp, from the
+/// token ids and image embeddings llama.cpp prepares.
+final class NeuralEngineLanguageModel: @unchecked Sendable {
+    static let shared = NeuralEngineLanguageModel()
+
+    private struct Loaded {
+        var name: String
+        var chunks: [MLModel]
+        var length: Int
+        var rows: [Int32: Int]
+        var featureRows: Range<Int>
+    }
+
+    private let lock = NSLock()
+    private var loaded: Loaded?
+
+    var loadedName: String? { lock.withLock { loaded?.name } }
+
+    /// Loads the model in Application Support/CoreML/`name` on the Neural Engine, unless it is the one loaded.
+    func prepare(_ name: String) async throws {
+        if loadedName == name { return }
+        unload()
+        let folder = try NeuralEngineModel.root().appendingPathComponent(name, isDirectory: true)
+        let configuration = MLModelConfiguration()
+        configuration.computeUnits = .cpuAndNeuralEngine
+        var chunks: [MLModel] = []
+        for package in NeuralEngineModel.chunkURLs(in: folder) {
+            chunks.append(try MLModel(contentsOf: try await NeuralEngineModel.compiled(package), configuration: configuration))
+        }
+        guard let first = chunks.first, let last = chunks.last,
+              let length = Int(NeuralEngineModel.metadata(first)["length"] ?? "") else { throw CocoaError(.fileNoSuchFile) }
+        let ids = (NeuralEngineModel.metadata(last)["rows"] ?? "").split(separator: ",").compactMap { Int32($0) }
+        let featureCount = 1024
+        guard ids.count >= featureCount else { throw CocoaError(.fileReadCorruptFile) }
+        var rows: [Int32: Int] = [:]
+        for (index, id) in ids.enumerated().reversed() { rows[id] = index }
+        lock.withLock {
+            loaded = Loaded(
+                name: name, chunks: chunks, length: length, rows: rows,
+                featureRows: (ids.count - featureCount)..<ids.count
+            )
+        }
+    }
+
+    func unload() {
+        lock.withLock { loaded = nil }
+    }
+
+    /// The logit of each requested token, and the evenly spaced logits kept as features; nil when `name` is not
+    /// loaded or the prompt is longer than the model's positions.
+    func logits(
+        name: String, sequence: [Int32], image: [Float], tokens: [Int32]
+    ) throws -> (values: [Float?], features: [Float])? {
+        guard let model = lock.withLock({ loaded }), model.name == name, sequence.count <= model.length else { return nil }
+        let inputs = try NeuralEngineModel.inputs(sequence: sequence, image: image, length: model.length)
+        var state = inputs.first
+        for (index, chunk) in model.chunks.enumerated() {
+            state = try NeuralEngineModel.run(chunk, state: state, inputs: inputs, isLast: index == model.chunks.count - 1)
+        }
+        let logits = NeuralEngineModel.logits(state)
+        guard logits.count >= model.featureRows.upperBound else { return nil }
+        return (tokens.map { model.rows[$0].map { logits[$0] } }, Array(logits[model.featureRows]))
+    }
+}
+
 /// Speed, memory and agreement of a converted model on one kind of processor, measured on real inputs that come with
 /// llama.cpp's logits for them (`verify/seqN_tok.bin`, `verify/seqN_emb.bin`, `verify/ref.bin`). The chunks are loaded
 /// one at a time and released before the next, so a model too large to hold whole can still be measured; the time of

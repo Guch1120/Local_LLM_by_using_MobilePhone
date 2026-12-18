@@ -27,6 +27,8 @@ extension LlamaRuntime {
         promptCache.reset()
         defer { promptCache.reset() }
 
+        if let result = try decideOnNeuralEngine(request, format: format, media: media) { return result }
+
         var result: DecisionResult
         if format == .chat {
             let formatted = formatPrompt(DecisionPrompt.chatMessages(request), enableThinking: false)
@@ -111,6 +113,68 @@ extension LlamaRuntime {
             scores: [], promptTokens: needed, encodeMilliseconds: encodeTime * 1000,
             decodeMilliseconds: Date().timeIntervalSince(start) * 1000
         )
+    }
+
+    /// The same decision with the language model on the Neural Engine (Core ML): llama.cpp still tokenizes the prompt
+    /// and encodes the image. nil when the request does not ask for it, that model is not loaded, or the prompt does not
+    /// fit it (LiquidAI d1 only).
+    private func decideOnNeuralEngine(
+        _ request: DecisionRequest, format: DecisionFormat, media: [Data]
+    ) throws -> DecisionResult? {
+        #if arch(arm64)
+        guard let name = request.neuralEngineModel, readsWholePrompt, format != .chat else { return nil }
+        let prompt = DecisionPrompt.render(
+            request.question, state: request.state, images: media.count, format: format, mediaMarker: mediaMarker
+        )
+        let encodeStart = Date()
+        let (sequence, image) = try neuralEngineInputs(prompt: prompt, media: media)
+        let encode = Date().timeIntervalSince(encodeStart) * 1000
+        let labels = DecisionPrompt.labels(for: request.question, format: format).map { $0.compactMap(singleToken) }
+        let start = Date()
+        guard let output = try NeuralEngineLanguageModel.shared.logits(
+            name: name, sequence: sequence, image: image, tokens: labels.flatMap { $0 }.map { Int32($0) }
+        ) else { return nil }
+        let decode = Date().timeIntervalSince(start) * 1000
+        let temperature = decisionTemperature(request.question.kind)
+        var offset = 0
+        var scores: [Double] = []
+        for group in labels {
+            let values = output.values[offset..<(offset + group.count)].compactMap { $0 }
+            offset += group.count
+            guard let best = values.max() else { return nil }
+            scores.append(Double(best) / temperature)
+        }
+        return DecisionResult(
+            scores: scores, features: request.wantsFeatures ? output.features : [], promptTokens: sequence.count,
+            encodeMilliseconds: encode, decodeMilliseconds: decode
+        )
+        #else
+        return nil
+        #endif
+    }
+
+    /// A token id per position (-1 for image rows) and the image rows, as the Core ML chunks take them.
+    private func neuralEngineInputs(prompt: String, media: [Data]) throws -> ([Int32], [Float]) {
+        let chunks = try tokenize(prompt: prompt, media: media, addSpecial: false)
+        defer { if let handle = chunks.handle { mtmd_input_chunks_free(handle) } }
+        let width = Int(llama_model_n_embd_inp(model))
+        var sequence: [Int32] = []
+        var image: [Float] = []
+        for (index, segment) in chunks.segments.enumerated() {
+            switch segment {
+            case let .text(tokens):
+                sequence += tokens
+            case let .media(_, tokens, _):
+                guard let multimodal, let chunk = chunks.chunk(at: index) else { throw LlamaError.decodeFailed(-1) }
+                let status = mtmd_encode_chunk(multimodal, chunk)
+                guard status == 0, let embeddings = mtmd_get_output_embd(multimodal) else {
+                    throw LlamaError.decodeFailed(status)
+                }
+                image += UnsafeBufferPointer(start: embeddings, count: tokens * width)
+                sequence += [Int32](repeating: -1, count: tokens)
+            }
+        }
+        return (sequence, image)
     }
 
     /// Returns the batch index of the last added row.

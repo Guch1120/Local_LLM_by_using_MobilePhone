@@ -35,6 +35,9 @@ struct DecisionRequest: Sendable {
     let question: DecisionQuestion
     /// Also return the features that the on-device learning uses.
     var wantsFeatures = false
+    /// Run the language model on the Neural Engine, with the Core ML model in Application Support/CoreML/<name>
+    /// (LiquidAI d1 only; others, or a prompt too long for it, stay on llama.cpp).
+    var neuralEngineModel: String?
 }
 
 struct DecisionResult: Sendable {
