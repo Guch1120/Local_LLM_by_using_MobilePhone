@@ -76,12 +76,28 @@ final class DecisionTests: XCTestCase {
         XCTAssertLessThan(try XCTUnwrap(result.report.baselineAccuracy), 0.75)
         let decoded = try PropertyListDecoder().decode(PolicyNetwork.self, from: PropertyListEncoder().encode(result.network))
         XCTAssertEqual(decoded, result.network)
+        let lap = Date()
+        var timed = GameTracker()
+        timed.lap("pause", at: lap)
+        timed.lap("shot", at: lap.addingTimeInterval(0.004))
+        timed.add("decide.image", milliseconds: 60)
+        timed.moved(UUID(), at: lap, policy: .model, trainedSamples: nil)
+        timed.moved(UUID(), at: lap, policy: .model, trainedSamples: nil)
+        let phases = try XCTUnwrap(timed.result(score: 1, model: nil)?.phaseMilliseconds)
+        XCTAssertEqual(phases["shot"] ?? 0, 2, accuracy: 1e-3, "per move")
+        XCTAssertEqual(phases["decide.image"], 30)
+        XCTAssertNil(phases["pause"], "the first lap only starts the clock")
         // The loss curves start before training and fall on both the training and the held-out examples.
         let report = result.report
         XCTAssertGreaterThan(report.passes, 0)
         XCTAssertLessThanOrEqual(report.trainingLoss.count, 100)
         XCTAssertLessThan(try XCTUnwrap(report.trainingLoss.last), try XCTUnwrap(report.trainingLoss.first) * 0.5)
         XCTAssertLessThan(try XCTUnwrap(report.validationLoss.last), try XCTUnwrap(report.validationLoss.first) * 0.7)
+        // The kept network is the one of the pass with the lowest held-out loss.
+        let kept = try XCTUnwrap(report.keptPass)
+        if report.validationLoss.count == report.passes + 1 {
+            XCTAssertEqual(report.validationLoss[kept], report.validationLoss.dropFirst().min())
+        }
         let run = TrainingRun(network: "network", report: report)
         XCTAssertEqual(run.pass(report.trainingLoss.count - 1, of: report.trainingLoss.count), Double(report.passes))
         XCTAssertEqual(try JSONDecoder().decode(TrainingRun.self, from: JSONEncoder().encode(run)), run)

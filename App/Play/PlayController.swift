@@ -31,6 +31,9 @@ final class PlayController: ObservableObject {
     /// Where the last step's time went: taking the picture, and choosing.
     @Published private(set) var lastShotMilliseconds: Double?
     @Published private(set) var lastChoiceMilliseconds: Double?
+    /// Inside the last decision: reading the picture (the image encoder) and the text (the language model).
+    private var lastEncodeMilliseconds = 0.0
+    private var lastDecodeMilliseconds = 0.0
     /// Whether the current play chooses with the fast mode's network alone.
     @Published private(set) var fastActive = false
     @Published private(set) var score: Double?
@@ -244,12 +247,15 @@ extension PlayController {
         status = fast == nil ? "プレイ中（\(model.id)）" : "プレイ中（高速モード）"
         playing: while !Task.isCancelled, mode == .playing {
             let started = Date()
+            game.lap("pause", at: started)
             guard let shot = await page.snapshot(width: CGFloat(profile.imageWidth)), let grid = PixelGrid.values(shot.image) else {
                 try? await Task.sleep(for: .milliseconds(300))
                 continue
             }
             lastShotMilliseconds = Date().timeIntervalSince(started) * 1000
+            game.lap("shot")
             let newScore = await readScore(profile)
+            game.lap("score")
             if var last = previous {
                 last.record.reward += reward(after: last.record, profile, scores: (lastScore, newScore), grids: (last.grid, grid))
                 try? await store.update(last.record, in: profile.id)
@@ -260,18 +266,12 @@ extension PlayController {
             score = lastScore
             let stalled = game.stalled(after: profile.stallMilliseconds)
             if stalled { await dropAfterCrash(game, profile); previous = nil }
-            if await gameIsOver(stalled, profile, image: shot.jpeg, model: fast == nil || model.image ? model.id : nil) {
-                if var last = previous?.record {
-                    last.reward -= 1
-                    try? await store.update(last, in: profile.id)
-                }
-                previous = nil
-                if let result = game.result(score: lastScore, model: fast == nil ? model.id : nil) {
-                    await recordGame(result, profile)
-                }
-                game = GameTracker()
-                await gesture?.value
-                await finishGame(profile, score: lastScore)
+            game.lap("save")
+            let over = await gameIsOver(stalled, profile, image: shot.jpeg, model: fast == nil || model.image ? model.id : nil)
+            game.lap("over")
+            if over {
+                await endGame(game, last: previous?.record, gesture: gesture, profile, model: fast == nil ? model.id : nil, score: lastScore)
+                (previous, game) = (nil, GameTracker())
                 lastScore = await readScore(profile)
                 continue
             }
@@ -293,6 +293,7 @@ extension PlayController {
             }
             guard !Task.isCancelled, mode == .playing else { break }
             lastChoiceMilliseconds = Date().timeIntervalSince(choosing) * 1000
+            game.lapDecision(image: lastEncodeMilliseconds, text: lastDecodeMilliseconds)
             let probabilities = DecisionResult.softmax(scores)
             var chosen = probabilities.indices.max { probabilities[$0] < probabilities[$1] } ?? 0
             if Double.random(in: 0..<1, using: &generator) < profile.exploration {
@@ -312,7 +313,9 @@ extension PlayController {
             game.moved(record.id, at: record.time, policy: policy, trainedSamples: used?.trainedSamples)
             steps += 1
             modelRecords += 1
+            game.lap("save")
             await gesture?.value
+            game.lap("gesture")
             let move = profile.actions[chosen].gesture
             gesture = Task { await page.perform(move) }
             await pause(profile, since: started)
@@ -355,6 +358,7 @@ extension PlayController {
     private func decide(
         _ profile: PlayProfile, jpeg: Data, grid: [Float], model: String, fast: PolicyNetwork?, network: PolicyNetwork?
     ) async -> Decision {
+        (lastEncodeMilliseconds, lastDecodeMilliseconds) = (0, 0)
         if let fast {
             let silent = [Float](repeating: 0, count: profile.actions.count)
             return .chosen(prior: silent, features: grid, scores: fast.scores(features: grid, prior: silent))
@@ -373,6 +377,7 @@ extension PlayController {
             return .failed
         }
         guard result.scores.count == profile.actions.count else { return .failed }
+        (lastEncodeMilliseconds, lastDecodeMilliseconds) = (result.encodeMilliseconds, result.decodeMilliseconds)
         let prior = result.scores.map(Float.init), features = result.features + grid
         return .chosen(prior: prior, features: features, scores: network?.scores(features: features, prior: prior) ?? result.scores)
     }
@@ -390,6 +395,19 @@ extension PlayController {
         return await isOver(profile, image: image, model: model)
     }
 
+    /// The last move before a game over failed; the game goes into the history, and the next one starts.
+    private func endGame(
+        _ game: GameTracker, last: PlayRecord?, gesture: Task<Void, Never>?, _ profile: PlayProfile, model: String?, score: Double?
+    ) async {
+        if var last {
+            last.reward -= 1
+            try? await store.update(last, in: profile.id)
+        }
+        if let result = game.result(score: score, model: model) { await recordGame(result, profile) }
+        await gesture?.value
+        await finishGame(profile, score: score)
+    }
+
     private func recordGame(_ result: GameResult, _ profile: PlayProfile) async {
         try? await store.appendGame(result, to: profile.id)
         if self.profile?.id == profile.id { gameHistory.append(result) }
@@ -400,6 +418,8 @@ extension PlayController {
         if let score { recentScores = Array((recentScores + [score]).suffix(20)) }
         nextEpisode += 1
         try? await store.save(profile.id)
+        // Saving drops the oldest records over the limit.
+        countRecords(await store.records(profile.id))
         status = "ゲームオーバー（\(games) 回目）。次のゲームを始めます。"
         if profile.trainsAutomatically {
             mode = .training

@@ -27,6 +27,8 @@ struct PolicyTrainingReport: Sendable, Equatable {
     var validationLoss: [Double] = []
     /// Passes over the training examples.
     var passes = 0
+    /// The pass whose network was kept: the one with the lowest held-out loss, when enough examples were held out.
+    var keptPass: Int?
 }
 
 /// A small network that corrects a decision model's scores for one game, trained on the phone.
@@ -111,13 +113,18 @@ struct PolicyNetwork: Codable, Sendable, Equatable {
         let untrained = network
         guard let curves = network.optimize(training, validation: validation, epochs: epochs, seed: seed, progress: progress)
         else { return nil }
+        let keptPass = network.keepBest(curves)
         network.trainedSamples = usable.count
         return (network, PolicyTrainingReport(
             samples: usable.count, validationSamples: validation.count,
             baselineAccuracy: untrained.accuracy(validation), learnedAccuracy: network.accuracy(validation),
-            trainingLoss: thinned(curves.training), validationLoss: thinned(curves.validation), passes: curves.training.count - 1
+            trainingLoss: thinned(curves.training), validationLoss: thinned(curves.validation), passes: curves.training.count - 1,
+            keptPass: keptPass
         ))
     }
+
+    /// Fewer held-out examples than this say too little to choose a pass by; the last pass is kept then.
+    static let examplesToChoosePass = 30
 
     /// At most `limit` points of a curve, evenly spaced, keeping the first and the last.
     static func thinned(_ values: [Double], limit: Int = 100) -> [Double] {
@@ -201,11 +208,14 @@ struct PolicyNetwork: Codable, Sendable, Equatable {
     /// `progress` asked to stop.
     private mutating func optimize(
         _ samples: [PolicySample], validation: [PolicySample], epochs: Int, seed: UInt64, progress: (Double) -> Bool
-    ) -> (training: [Double], validation: [Double])? {
+    ) -> (training: [Double], validation: [Double], best: [Float]?)? {
         let inputs = samples.map { normalized($0.features) }
         let checks = validation.map { normalized($0.features) }
         var trainingCurve = [meanLoss(samples, inputs: inputs)]
         var validationCurve = validation.isEmpty ? [] : [meanLoss(validation, inputs: checks)]
+        // The parameters after the pass with the lowest held-out loss: training on longer only memorises the examples.
+        let choosing = validation.count >= Self.examplesToChoosePass
+        var best: (loss: Double, parameters: [Float])?
         var generator = SeededGenerator(seed: seed &+ 99)
         var order = Array(samples.indices)
         var optimizer = AdamW(count: parameters.count)
@@ -232,10 +242,22 @@ struct PolicyNetwork: Codable, Sendable, Equatable {
                 optimizer.step(&parameters, gradient: gradient)
             }
             trainingCurve.append(epochWeight > 0 ? epochLoss / epochWeight : 0)
-            if !validation.isEmpty { validationCurve.append(meanLoss(validation, inputs: checks)) }
+            if !validation.isEmpty {
+                let loss = meanLoss(validation, inputs: checks)
+                validationCurve.append(loss)
+                if choosing, loss < best?.loss ?? .infinity { best = (loss, parameters) }
+            }
             if !progress(Double(epoch + 1) / Double(passes)) { return nil }
         }
-        return (trainingCurve, validationCurve)
+        return (trainingCurve, validationCurve, best?.parameters)
+    }
+
+    /// Puts back the parameters of the best pass, and returns that pass (counted from 1); nil when the last was kept.
+    private mutating func keepBest(_ curves: (training: [Double], validation: [Double], best: [Float]?)) -> Int? {
+        guard let best = curves.best, curves.validation.count > 1 else { return nil }
+        parameters = best
+        let losses = curves.validation.dropFirst()
+        return losses.indices.min { losses[$0] < losses[$1] }.map { $0 }
     }
 
     /// Derivative of the loss by the scores. A positive weight raises log p(action), a negative one raises log(1 - p(action)).

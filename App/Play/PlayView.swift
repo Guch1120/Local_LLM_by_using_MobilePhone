@@ -353,17 +353,24 @@ struct PlayChartsSections: View {
             let runs = trainings.filter { $0.network == network }
             if let last = runs.last {
                 Chart {
-                    ForEach(Array(last.trainingLoss.enumerated()), id: \.offset) { index, loss in
+                    ForEach(Array(last.trainingLoss.enumerated()).filter { $0.element > 0 }, id: \.offset) { index, loss in
                         LineMark(x: .value("パス", last.pass(index, of: last.trainingLoss.count)), y: .value("ロス", loss))
                             .foregroundStyle(by: .value("データ", "学習用"))
                     }
-                    ForEach(Array(last.validationLoss.enumerated()), id: \.offset) { index, loss in
+                    ForEach(Array(last.validationLoss.enumerated()).filter { $0.element > 0 }, id: \.offset) { index, loss in
                         LineMark(x: .value("パス", last.pass(index, of: last.validationLoss.count)), y: .value("ロス", loss))
                             .foregroundStyle(by: .value("データ", "検証用"))
                     }
+                    if let kept = last.keptPass {
+                        RuleMark(x: .value("パス", Double(kept)))
+                            .foregroundStyle(.secondary)
+                            .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                            .annotation(position: .top, alignment: .leading) { Text("採用").font(.caption2) }
+                    }
                 }
+                .chartYScale(type: .log)
                 .chartXAxisLabel("学習のパス（最新の学習、\(last.samples) 件）")
-                .chartYAxisLabel("ロス")
+                .chartYAxisLabel("ロス（対数）")
                 .frame(height: 200)
                 if runs.count > 1 {
                     Chart {
@@ -389,8 +396,9 @@ struct PlayChartsSections: View {
         } header: {
             Text("学習の推移")
         } footer: {
-            Text("ロスは重み付きの負の対数尤度です（良い手はその手の確率、悪い手は他の手の確率を上げるほど下がる）。"
-                + "検証用は学習に使わずに取っておいた新しい記録で、学習用だけ下がって検証用が上がるなら覚えすぎです。")
+            Text("ロスは重み付きの負の対数尤度で、縦軸は対数です（良い手はその手の確率、悪い手は他の手の確率を上げるほど下がる）。"
+                + "検証用は学習に使わずに取っておいた新しい記録で、学習用だけ下がって検証用が上がるなら覚えすぎです。"
+                + "検証用が 30 件以上あるときは、検証用のロスが最も低いパスのネットワークを採用します（点線）。")
         }
     }
 }

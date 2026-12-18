@@ -31,6 +31,8 @@ struct GameResult: Codable, Sendable, Equatable, Identifiable {
     let model: String?
     /// Examples the network in use was trained on; nil without a network.
     let trainedSamples: Int?
+    /// Mean milliseconds per move spent in each part of a step (see `GameTracker.lap`); nil in games before it was kept.
+    var phaseMilliseconds: [String: Double]?
 }
 
 /// One training of a game's network, with its loss curves.
@@ -46,6 +48,8 @@ struct TrainingRun: Codable, Sendable, Equatable, Identifiable {
     let validationLoss: [Double]
     let baselineAccuracy: Double?
     let learnedAccuracy: Double?
+    /// The pass whose network was kept (lowest held-out loss); nil when the last was.
+    var keptPass: Int?
 
     init(network: String, report: PolicyTrainingReport, time: Date = Date()) {
         self.time = time
@@ -57,6 +61,7 @@ struct TrainingRun: Codable, Sendable, Equatable, Identifiable {
         validationLoss = report.validationLoss
         baselineAccuracy = report.baselineAccuracy
         learnedAccuracy = report.learnedAccuracy
+        keptPass = report.keptPass
     }
 
     /// The pass each point of a curve of `count` points stands for.
@@ -96,6 +101,26 @@ struct GameTracker {
     private var scoreRose: Date?
     private var scoreStill: Date?
     private var moves: [(id: UUID, time: Date)] = []
+    private var lapStarted: Date?
+    private var phases: [String: Double] = [:]
+
+    /// Ends one part of a step and starts the next: the time since the last lap goes to `phase`.
+    mutating func lap(_ phase: String, at now: Date = Date()) {
+        if let started = lapStarted { add(phase, milliseconds: now.timeIntervalSince(started) * 1000) }
+        lapStarted = now
+    }
+
+    /// Ends the decision part, with the model's own split of it: the picture (image encoder) and the text (language model).
+    mutating func lapDecision(image: Double, text: Double) {
+        lap("decide")
+        add("decide.image", milliseconds: image)
+        add("decide.text", milliseconds: text)
+    }
+
+    /// Counts time measured elsewhere, such as inside the model.
+    mutating func add(_ phase: String, milliseconds: Double) {
+        phases[phase, default: 0] += milliseconds
+    }
 
     mutating func observe(score: Double?, previous: Double?, at now: Date = Date()) {
         if let score, score > 0, score != previous {
@@ -127,6 +152,10 @@ struct GameTracker {
     /// The game's line in the history; nil when no move was made.
     func result(score: Double?, model: String?, at time: Date = Date()) -> GameResult? {
         guard steps > 0 else { return nil }
-        return GameResult(time: time, score: score, steps: steps, policy: policy, model: model, trainedSamples: trainedSamples)
+        let perMove = phases.mapValues { $0 / Double(steps) }
+        return GameResult(
+            time: time, score: score, steps: steps, policy: policy, model: model, trainedSamples: trainedSamples,
+            phaseMilliseconds: perMove.isEmpty ? nil : perMove
+        )
     }
 }
