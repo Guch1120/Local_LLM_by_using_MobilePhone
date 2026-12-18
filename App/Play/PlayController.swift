@@ -232,6 +232,8 @@ extension PlayController {
         let key = fast == nil ? featureKey(model: model.id, profile) : Self.gridNetworkName
         fastActive = fast != nil
         var game = GameTracker()
+        // The gesture runs while the next screen is read; a new one waits for the last to end.
+        var gesture: Task<Void, Never>?
         var previous: (record: PlayRecord, grid: [Float])?
         var lastScore = await readScore(profile)
         var generator = SystemRandomNumberGenerator()
@@ -271,6 +273,7 @@ extension PlayController {
                     await recordGame(result, profile)
                 }
                 game = GameTracker()
+                await gesture?.value
                 await finishGame(profile, score: lastScore)
                 lastScore = await readScore(profile)
                 continue
@@ -314,7 +317,9 @@ extension PlayController {
             game.moved(record.id, at: record.time, policy: policy, trainedSamples: used?.trainedSamples)
             steps += 1
             modelRecords += 1
-            await page.perform(profile.actions[chosen].gesture)
+            await gesture?.value
+            let move = profile.actions[chosen].gesture
+            gesture = Task { await page.perform(move) }
             await pause(profile, since: started)
         }
         try? await store.save(profile.id)
@@ -409,7 +414,7 @@ extension PlayController {
 
     private func pause(_ profile: PlayProfile, since started: Date) async {
         let remaining = Double(profile.intervalMilliseconds) / 1000 - Date().timeIntervalSince(started)
-        try? await Task.sleep(for: .milliseconds(Int(max(remaining, 0.03) * 1000)))
+        try? await Task.sleep(for: .milliseconds(Int(max(remaining, 0.005) * 1000)))
     }
 
     private func readScore(_ profile: PlayProfile) async -> Double? {
