@@ -45,6 +45,9 @@ final class PlayController: ObservableObject {
     @Published private(set) var networkActive = false
     /// The loaded model, nil when none is loaded.
     @Published private(set) var modelName: String?
+    /// Every finished game and every training of the selected profile, oldest first, for the charts.
+    @Published private(set) var gameHistory: [GameResult] = []
+    @Published private(set) var trainingHistory: [TrainingRun] = []
 
     let page = PlayPage()
     private let store = ExperienceStore()
@@ -98,6 +101,8 @@ final class PlayController: ObservableObject {
         countRecords(records)
         network = await store.network(profile.id)
         gridNetwork = await store.network(profile.id, name: Self.gridNetworkName)
+        gameHistory = await store.games(profile.id)
+        trainingHistory = await store.trainings(profile.id)
         report = nil
         choices = []
         // The counts on screen belong to one game.
@@ -144,6 +149,8 @@ final class PlayController: ObservableObject {
         network = nil
         gridNetwork = nil
         report = nil
+        gameHistory = []
+        trainingHistory = []
         nextEpisode = 1
         countRecords([])
         await refreshNetworkState()
@@ -223,9 +230,8 @@ extension PlayController {
             model = usable
         }
         let key = fast == nil ? featureKey(model: model.id, profile) : Self.gridNetworkName
-        let actionNetwork = network.flatMap { $0.featureKey == key && $0.actions == profile.actionIDs ? $0 : nil }
-        networkActive = actionNetwork != nil
         fastActive = fast != nil
+        var game = GameTracker()
         var previous: (record: PlayRecord, grid: [Float])?
         var lastScore = await readScore(profile)
         var generator = SystemRandomNumberGenerator()
@@ -234,7 +240,7 @@ extension PlayController {
             try? await Task.sleep(for: .seconds(2))
         }
         status = fast == nil ? "プレイ中（\(model.id)）" : "プレイ中（高速モード）"
-        while !Task.isCancelled, mode == .playing {
+        playing: while !Task.isCancelled, mode == .playing {
             let started = Date()
             guard let shot = await page.snapshot(width: CGFloat(profile.imageWidth)), let grid = PixelGrid.values(shot.image) else {
                 try? await Task.sleep(for: .milliseconds(300))
@@ -247,43 +253,43 @@ extension PlayController {
                 try? await store.update(last.record, in: profile.id)
                 previous = last
             }
+            game.observe(score: newScore, previous: lastScore)
             lastScore = newScore ?? lastScore
             score = lastScore
-            if await isOver(profile, image: shot.jpeg, model: fast == nil || model.image ? model.id : nil) {
+            let stalled = game.stalled(after: profile.stallMilliseconds)
+            if stalled {
+                await dropAfterCrash(game, profile)
+                previous = nil
+            }
+            if await gameIsOver(stalled, profile, image: shot.jpeg, model: fast == nil || model.image ? model.id : nil) {
                 if var last = previous?.record {
                     last.reward -= 1
                     try? await store.update(last, in: profile.id)
                 }
                 previous = nil
+                if let result = game.result(score: lastScore, model: fast == nil ? model.id : nil) {
+                    await recordGame(result, profile)
+                }
+                game = GameTracker()
                 await finishGame(profile, score: lastScore)
                 lastScore = await readScore(profile)
                 continue
             }
             let choosing = Date()
+            // Training after a game replaces the networks, and the next game uses the new ones.
+            let currentFast = fast == nil ? nil : usableGridNetwork(profile) ?? fast
+            let actionNetwork = profile.usesLearning
+                ? network.flatMap { $0.featureKey == key && $0.actions == profile.actionIDs ? $0 : nil } : nil
+            networkActive = actionNetwork != nil
             let prior: [Float], features: [Float], scores: [Double]
-            if let fast {
-                prior = [Float](repeating: 0, count: profile.actions.count)
-                features = grid
-                scores = fast.scores(features: grid, prior: prior)
-            } else {
-                let request = DecisionRequest(
-                    id: UUID().uuidString, model: model.id, state: profile.situation,
-                    images: [ImageInput(data: shot.jpeg, mimeType: "image/jpeg")], question: question(profile), wantsFeatures: true
-                )
-                let result: DecisionResult
-                do {
-                    result = try await appState?.decideOnDevice(request) ?? DecisionResult(scores: [])
-                } catch InferenceError.requestInProgress {
-                    try? await Task.sleep(for: .milliseconds(200))
-                    continue
-                } catch {
-                    status = "判断に失敗しました: \(error.localizedDescription)"
-                    break
-                }
-                guard result.scores.count == profile.actions.count else { break }
-                prior = result.scores.map(Float.init)
-                features = result.features + grid
-                scores = actionNetwork?.scores(features: features, prior: prior) ?? result.scores
+            switch await decide(profile, jpeg: shot.jpeg, grid: grid, model: model.id, fast: currentFast, network: actionNetwork) {
+            case let .chosen(chosenPrior, chosenFeatures, chosenScores):
+                (prior, features, scores) = (chosenPrior, chosenFeatures, chosenScores)
+            case .busy:
+                try? await Task.sleep(for: .milliseconds(200))
+                continue
+            case .failed:
+                break playing
             }
             guard !Task.isCancelled, mode == .playing else { break }
             lastChoiceMilliseconds = Date().timeIntervalSince(choosing) * 1000
@@ -292,6 +298,9 @@ extension PlayController {
             if Double.random(in: 0..<1, using: &generator) < profile.exploration {
                 chosen = Int.random(in: profile.actions.indices, using: &generator)
             }
+            let used = profile.exploration >= 1 ? nil : currentFast ?? actionNetwork
+            let policy: GameResult.Policy = profile.exploration >= 1 ? .random
+                : currentFast != nil ? .fast : actionNetwork != nil ? .corrected : .model
             choices = profile.actions.indices.map {
                 Choice(id: profile.actions[$0].id, probability: probabilities[$0], chosen: $0 == chosen)
             }
@@ -302,6 +311,7 @@ extension PlayController {
             )
             try? await store.append(record, image: shot.jpeg, features: features, to: profile.id)
             previous = (record, grid)
+            game.moved(record.id, at: record.time, policy: policy, trainedSamples: used?.trainedSamples)
             steps += 1
             modelRecords += 1
             await page.perform(profile.actions[chosen].gesture)
@@ -325,6 +335,57 @@ extension PlayController {
         return reward
     }
 
+    private enum Decision {
+        case chosen(prior: [Float], features: [Float], scores: [Double])
+        /// The model is answering someone else; try again.
+        case busy
+        case failed
+    }
+
+    /// Scores the actions for one screen: with the fast mode's network alone, or with the model and the learned correction.
+    private func decide(
+        _ profile: PlayProfile, jpeg: Data, grid: [Float], model: String, fast: PolicyNetwork?, network: PolicyNetwork?
+    ) async -> Decision {
+        if let fast {
+            let silent = [Float](repeating: 0, count: profile.actions.count)
+            return .chosen(prior: silent, features: grid, scores: fast.scores(features: grid, prior: silent))
+        }
+        let request = DecisionRequest(
+            id: UUID().uuidString, model: model, state: profile.situation,
+            images: [ImageInput(data: jpeg, mimeType: "image/jpeg")], question: question(profile), wantsFeatures: true
+        )
+        let result: DecisionResult
+        do {
+            result = try await appState?.decideOnDevice(request) ?? DecisionResult(scores: [])
+        } catch InferenceError.requestInProgress {
+            return .busy
+        } catch {
+            status = "判断に失敗しました: \(error.localizedDescription)"
+            return .failed
+        }
+        guard result.scores.count == profile.actions.count else { return .failed }
+        let prior = result.scores.map(Float.init), features = result.features + grid
+        return .chosen(prior: prior, features: features, scores: network?.scores(features: features, prior: prior) ?? result.scores)
+    }
+
+    /// A stalled score means a crash: what was done after it taught nothing, and the last move before it failed.
+    private func dropAfterCrash(_ game: GameTracker, _ profile: PlayProfile) async {
+        let crash = game.crash()
+        await store.remove(crash.after, from: profile.id)
+        modelRecords -= crash.after.count
+        if let last = crash.last { await store.addReward(-1, to: last, in: profile.id) }
+    }
+
+    private func gameIsOver(_ stalled: Bool, _ profile: PlayProfile, image: Data, model: String?) async -> Bool {
+        if stalled { return true }
+        return await isOver(profile, image: image, model: model)
+    }
+
+    private func recordGame(_ result: GameResult, _ profile: PlayProfile) async {
+        try? await store.appendGame(result, to: profile.id)
+        if self.profile?.id == profile.id { gameHistory.append(result) }
+    }
+
     private func finishGame(_ profile: PlayProfile, score: Double?) async {
         games += 1
         if let score { recentScores = Array((recentScores + [score]).suffix(20)) }
@@ -337,9 +398,6 @@ extension PlayController {
             await train(profile, gridOnly: fastActive)
             guard !Task.isCancelled else { return }
             mode = .playing
-            let model = await usableModel()
-            let key = model.map { featureKey(model: $0.id, profile) }
-            networkActive = network.map { $0.featureKey == key && $0.actions == profile.actionIDs } ?? false
         }
         if let restart = profile.restart {
             await page.perform(restart)
@@ -519,6 +577,7 @@ extension PlayController {
                 network = trained.network
                 report = trained.report
                 try? await store.saveNetwork(trained.network, profile.id)
+                await recordTraining(TrainingRun(network: "network", report: trained.report), profile)
                 messages.append("モデルの補正 \(samples.count) 件")
             }
         }
@@ -542,6 +601,7 @@ extension PlayController {
             }
             gridNetwork = trained.network
             try? await store.saveNetwork(trained.network, profile.id, name: name)
+            await recordTraining(TrainingRun(network: name, report: trained.report), profile)
             let accuracy = trained.report.learnedAccuracy.map { "、一致率 \(Int($0 * 100))%" } ?? ""
             messages.append("高速モード \(gridSamples.count) 件\(accuracy)")
         }
@@ -552,6 +612,11 @@ extension PlayController {
             status = "学習しました（" + messages.joined(separator: "・") + "）。"
                 + (model == nil && !gridOnly ? "モデルが読み込まれていないため、モデルの補正は学習していません。" : "")
         }
+    }
+
+    private func recordTraining(_ run: TrainingRun, _ profile: PlayProfile) async {
+        try? await store.appendTraining(run, to: profile.id)
+        if self.profile?.id == profile.id { trainingHistory.append(run) }
     }
 
     /// Lets the model read the saved screens it has not read; false when it stops answering or training is stopped.
@@ -644,7 +709,8 @@ extension PlayController {
             networkActive = false
             return
         }
-        networkActive = network.featureKey == featureKey(model: model.id, profile) && network.actions == profile.actionIDs
+        networkActive = profile.usesLearning
+            && network.featureKey == featureKey(model: model.id, profile) && network.actions == profile.actionIDs
     }
 
     private func question(_ profile: PlayProfile) -> DecisionQuestion {

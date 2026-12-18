@@ -1,3 +1,4 @@
+import Charts
 import SwiftUI
 
 /// The Play tab: a browser for any game, where the loaded decision model looks at the screen and operates it.
@@ -237,6 +238,7 @@ struct PlayDetailsView: View {
     var body: some View {
         NavigationStack {
             List {
+                PlayChartsSections(games: controller.gameHistory, trainings: controller.trainingHistory)
                 Section("記録") {
                     LabeledContent("自分の操作（デモ）", value: "\(controller.humanRecords) 件")
                     LabeledContent("モデルの操作", value: "\(controller.modelRecords) 件")
@@ -276,6 +278,119 @@ struct PlayDetailsView: View {
             .navigationTitle("記録と学習")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("閉じる") { dismiss() } }
+        }
+    }
+}
+
+/// Charts of how learning changes the play: the score of every game, and the loss curves of the trainings.
+struct PlayChartsSections: View {
+    let games: [GameResult]
+    let trainings: [TrainingRun]
+    @State private var network = "network"
+    @State private var window = 10
+
+    private struct ScorePoint: Identifiable {
+        let id: Int
+        let game: Int
+        let score: Double
+        let average: Double
+        let policy: String
+    }
+
+    private var points: [ScorePoint] {
+        let scored = games.enumerated().compactMap { index, game in game.score.map { (index + 1, $0, game.policy) } }
+        var result: [ScorePoint] = []
+        for policy in GameResult.Policy.allCases {
+            let own = scored.filter { $0.2 == policy }
+            let averages = PlayStats.movingAverage(own.map(\.1), window: window)
+            result += zip(own, averages).map { ScorePoint(id: $0.0.0, game: $0.0.0, score: $0.0.1, average: $0.1, policy: policy.title) }
+        }
+        return result.sorted { $0.game < $1.game }
+    }
+
+    var body: some View {
+        Section {
+            if points.isEmpty {
+                Text("ゲームオーバーまで遊ぶと、ゲームごとのスコアがここに並びます。").foregroundStyle(.secondary)
+            } else {
+                Chart(points) { point in
+                    PointMark(x: .value("ゲーム", point.game), y: .value("スコア", point.score))
+                        .foregroundStyle(by: .value("操作", point.policy))
+                        .opacity(0.35)
+                        .symbolSize(18)
+                    LineMark(x: .value("ゲーム", point.game), y: .value("移動平均", point.average))
+                        .foregroundStyle(by: .value("操作", point.policy))
+                        .lineStyle(StrokeStyle(lineWidth: 2.5))
+                        .interpolationMethod(.monotone)
+                }
+                .chartXAxisLabel("ゲーム（古い順）")
+                .chartYAxisLabel("スコア")
+                .frame(height: 220)
+                Stepper("移動平均 \(window) ゲーム", value: $window, in: 1...50)
+                ForEach(GameResult.Policy.allCases, id: \.self) { policy in
+                    let scores = games.filter { $0.policy == policy }.compactMap(\.score)
+                    if let summary = PlayStats.summary(scores) {
+                        LabeledContent(
+                            "\(policy.title)（\(scores.count) ゲーム）",
+                            value: "平均 \(summary.mean.formatted(.number.precision(.fractionLength(0))))"
+                                + " ± \(summary.standardError.formatted(.number.precision(.fractionLength(0))))"
+                        )
+                    }
+                }
+            }
+        } header: {
+            Text("スコアの推移")
+        } footer: {
+            Text("点は 1 ゲームのスコア、線は操作のしかたごとの移動平均です。± は平均の標準誤差。"
+                + "比べるときは、編集画面で「学習した補正を使う」をオフ（モデルのみ）や、ランダムな操作の割合 100%（ランダム）にして遊ばせてください。")
+        }
+        Section {
+            Picker("ネットワーク", selection: $network) {
+                Text("モデルの補正").tag("network")
+                Text("高速モード").tag(PlayController.gridNetworkName)
+            }
+            .pickerStyle(.segmented)
+            let runs = trainings.filter { $0.network == network }
+            if let last = runs.last {
+                Chart {
+                    ForEach(Array(last.trainingLoss.enumerated()), id: \.offset) { index, loss in
+                        LineMark(x: .value("パス", last.pass(index, of: last.trainingLoss.count)), y: .value("ロス", loss))
+                            .foregroundStyle(by: .value("データ", "学習用"))
+                    }
+                    ForEach(Array(last.validationLoss.enumerated()), id: \.offset) { index, loss in
+                        LineMark(x: .value("パス", last.pass(index, of: last.validationLoss.count)), y: .value("ロス", loss))
+                            .foregroundStyle(by: .value("データ", "検証用"))
+                    }
+                }
+                .chartXAxisLabel("学習のパス（最新の学習、\(last.samples) 件）")
+                .chartYAxisLabel("ロス")
+                .frame(height: 200)
+                if runs.count > 1 {
+                    Chart {
+                        ForEach(Array(runs.enumerated()), id: \.offset) { index, run in
+                            if let before = run.baselineAccuracy {
+                                LineMark(x: .value("学習", index + 1), y: .value("一致率", before * 100))
+                                    .foregroundStyle(by: .value("", "学習前"))
+                            }
+                            if let after = run.learnedAccuracy {
+                                LineMark(x: .value("学習", index + 1), y: .value("一致率", after * 100))
+                                    .foregroundStyle(by: .value("", "学習後"))
+                            }
+                        }
+                    }
+                    .chartXAxisLabel("学習の回数（古い順）")
+                    .chartYAxisLabel("検証用の一致率 %")
+                    .chartYScale(domain: 0...100)
+                    .frame(height: 160)
+                }
+            } else {
+                Text("まだ学習していません。").foregroundStyle(.secondary)
+            }
+        } header: {
+            Text("学習の推移")
+        } footer: {
+            Text("ロスは重み付きの負の対数尤度です（良い手はその手の確率、悪い手は他の手の確率を上げるほど下がる）。"
+                + "検証用は学習に使わずに取っておいた新しい記録で、学習用だけ下がって検証用が上がるなら覚えすぎです。")
         }
     }
 }

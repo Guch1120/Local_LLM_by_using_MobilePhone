@@ -21,6 +21,12 @@ struct PolicyTrainingReport: Sendable, Equatable {
     /// Share of the held-out good examples where the first choice matches, before and after learning.
     let baselineAccuracy: Double?
     let learnedAccuracy: Double?
+    /// Mean loss on the training examples, before training and after each pass (at most 100 points, evenly spaced).
+    var trainingLoss: [Double] = []
+    /// The same on the held-out examples; empty when none were held out.
+    var validationLoss: [Double] = []
+    /// Passes over the training examples.
+    var passes = 0
 }
 
 /// A small network that corrects a decision model's scores for one game, trained on the phone.
@@ -103,12 +109,37 @@ struct PolicyNetwork: Codable, Sendable, Equatable {
         var network = PolicyNetwork(actions: actions, featureKey: featureKey, inputSize: inputSize, seed: seed)
         network.fitNormalization(training)
         let untrained = network
-        guard network.optimize(training, epochs: epochs, seed: seed, progress: progress) else { return nil }
+        guard let curves = network.optimize(training, validation: validation, epochs: epochs, seed: seed, progress: progress)
+        else { return nil }
         network.trainedSamples = usable.count
         return (network, PolicyTrainingReport(
             samples: usable.count, validationSamples: validation.count,
-            baselineAccuracy: untrained.accuracy(validation), learnedAccuracy: network.accuracy(validation)
+            baselineAccuracy: untrained.accuracy(validation), learnedAccuracy: network.accuracy(validation),
+            trainingLoss: thinned(curves.training), validationLoss: thinned(curves.validation), passes: curves.training.count - 1
         ))
+    }
+
+    /// At most `limit` points of a curve, evenly spaced, keeping the first and the last.
+    static func thinned(_ values: [Double], limit: Int = 100) -> [Double] {
+        guard values.count > limit else { return values }
+        return (0..<limit).map { values[$0 * (values.count - 1) / (limit - 1)] }
+    }
+
+    /// The loss of one example: -log p(action) for a positive weight, -log(1 - p(action)) for a negative one, times |weight|.
+    static func loss(scores: [Float], action: Int, weight: Float) -> Double {
+        let probability = DecisionResult.softmax(scores.map(Double.init))[action]
+        return Double(abs(weight)) * -log(max(weight >= 0 ? probability : 1 - probability, 1e-6))
+    }
+
+    /// Weighted mean loss over examples.
+    private func meanLoss(_ samples: [PolicySample], inputs: [[Float]]) -> Double {
+        var hidden = [Float](repeating: 0, count: hiddenSize)
+        var total = 0.0, weights = 0.0
+        for (sample, input) in zip(samples, inputs) {
+            total += Self.loss(scores: forward(input, prior: sample.prior, hidden: &hidden), action: sample.action, weight: sample.weight)
+            weights += Double(abs(sample.weight))
+        }
+        return weights > 0 ? total / weights : 0
     }
 
     /// Demonstrations are few next to the model's own play; they get as much weight in all as the play has, at most 10 each.
@@ -166,9 +197,15 @@ struct PolicyNetwork: Codable, Sendable, Equatable {
         scale = squares.map { shrink / (($0 / count).squareRoot() + 0.02) }
     }
 
-    /// AdamW on the weighted log-likelihood. Returns false when `progress` asked to stop.
-    private mutating func optimize(_ samples: [PolicySample], epochs: Int, seed: UInt64, progress: (Double) -> Bool) -> Bool {
+    /// AdamW on the weighted log-likelihood. Returns the loss curves (before training, then after each pass), or nil when
+    /// `progress` asked to stop.
+    private mutating func optimize(
+        _ samples: [PolicySample], validation: [PolicySample], epochs: Int, seed: UInt64, progress: (Double) -> Bool
+    ) -> (training: [Double], validation: [Double])? {
         let inputs = samples.map { normalized($0.features) }
+        let checks = validation.map { normalized($0.features) }
+        var trainingCurve = [meanLoss(samples, inputs: inputs)]
+        var validationCurve = validation.isEmpty ? [] : [meanLoss(validation, inputs: checks)]
         var generator = SeededGenerator(seed: seed &+ 99)
         var order = Array(samples.indices)
         var optimizer = AdamW(count: parameters.count)
@@ -179,20 +216,26 @@ struct PolicyNetwork: Codable, Sendable, Equatable {
         let passes = max(epochs, min(400, 600 * batchSize / max(samples.count, 1)))
         for epoch in 0..<passes {
             order.shuffle(using: &generator)
+            var epochLoss = 0.0, epochWeight = 0.0
             for start in stride(from: 0, to: order.count, by: batchSize) {
                 let batch = order[start..<min(start + batchSize, order.count)]
                 for index in gradient.indices { gradient[index] = 0 }
                 for index in batch {
                     let sample = samples[index]
                     let output = forward(inputs[index], prior: sample.prior, hidden: &hidden)
+                    // Measured on the way, before each batch's update, as is usual for a training curve.
+                    epochLoss += Self.loss(scores: output, action: sample.action, weight: sample.weight)
+                    epochWeight += Double(abs(sample.weight))
                     let slope = Self.outputGradient(scores: output, action: sample.action, weight: sample.weight)
                     accumulate(slope, input: inputs[index], hidden: hidden, share: 1 / Float(batch.count), into: &gradient)
                 }
                 optimizer.step(&parameters, gradient: gradient)
             }
-            if !progress(Double(epoch + 1) / Double(passes)) { return false }
+            trainingCurve.append(epochWeight > 0 ? epochLoss / epochWeight : 0)
+            if !validation.isEmpty { validationCurve.append(meanLoss(validation, inputs: checks)) }
+            if !progress(Double(epoch + 1) / Double(passes)) { return nil }
         }
-        return true
+        return (trainingCurve, validationCurve)
     }
 
     /// Derivative of the loss by the scores. A positive weight raises log p(action), a negative one raises log(1 - p(action)).

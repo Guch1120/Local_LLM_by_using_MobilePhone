@@ -42,9 +42,14 @@ struct PlayProfile: Codable, Sendable, Equatable, Identifiable {
     var overScript = ""
     /// Ask the model "is the game over?" every few steps when there is no script for it.
     var judgeOverWithModel = false
+    /// Game over as soon as a score that was rising has not changed for this long (0: off). For runners whose distance
+    /// stops at a crash long before the result screen: the actions after the crash are dropped, and the penalty goes to
+    /// the last one before it.
+    var stallMilliseconds = 0
     /// Input that starts the next round after a game over; nil reloads the page.
     var restart: PlayGesture?
-    /// Share of random actions while playing, so that the app also learns about moves the model would not choose.
+    /// Share of random actions while playing, so that the app also learns about moves the model would not choose. 1 plays
+    /// at random throughout: the baseline that learning has to beat.
     var exploration = 0.05
     /// Train after every game over, when there is something new to learn from.
     var trainsAutomatically = false
@@ -53,6 +58,8 @@ struct PlayProfile: Codable, Sendable, Equatable, Identifiable {
     var imageWidth = 256
     /// Choose with the small network learned from the colour grid alone, without asking the model: a few milliseconds a step.
     var fastMode = false
+    /// Correct the model with the network learned for this game. Off, the model plays alone (still recording), to compare.
+    var usesLearning = true
 
     static let imageWidths = [192, 256, 360]
 
@@ -218,10 +225,12 @@ extension PlayProfile {
         scoreScript = try container.decodeIfPresent(String.self, forKey: .scoreScript) ?? ""
         overScript = try container.decodeIfPresent(String.self, forKey: .overScript) ?? ""
         judgeOverWithModel = try container.decodeIfPresent(Bool.self, forKey: .judgeOverWithModel) ?? false
+        stallMilliseconds = try container.decodeIfPresent(Int.self, forKey: .stallMilliseconds) ?? 0
         restart = try container.decodeIfPresent(PlayGesture.self, forKey: .restart)
         exploration = try container.decodeIfPresent(Double.self, forKey: .exploration) ?? 0.05
         trainsAutomatically = try container.decodeIfPresent(Bool.self, forKey: .trainsAutomatically) ?? false
         imageWidth = try container.decodeIfPresent(Int.self, forKey: .imageWidth) ?? 256
         fastMode = try container.decodeIfPresent(Bool.self, forKey: .fastMode) ?? false
+        usesLearning = try container.decodeIfPresent(Bool.self, forKey: .usesLearning) ?? true
     }
 }

@@ -71,6 +71,21 @@ actor ExperienceStore {
         if let features { try write(features, for: record.id, profile) }
     }
 
+    /// Adds a reward to one record.
+    func addReward(_ reward: Double, to id: UUID, in profile: UUID) {
+        var all = records(profile)
+        guard let index = all.firstIndex(where: { $0.id == id }) else { return }
+        all[index].reward += reward
+        cache[profile] = all
+    }
+
+    /// Forgets records, with their screens.
+    func remove(_ ids: Set<UUID>, from profile: UUID) {
+        guard !ids.isEmpty else { return }
+        for id in ids { removeFiles(id, profile) }
+        cache[profile] = records(profile).filter { !ids.contains($0.id) }
+    }
+
     /// Adds a reward to the newest records of a round, such as the good / bad buttons; the latest gets the full amount.
     func addReward(_ reward: Double, toLast count: Int, episode: Int, in profile: UUID) {
         var all = records(profile), amount = reward
@@ -100,6 +115,34 @@ actor ExperienceStore {
         return data.withUnsafeBytes { raw in
             (0..<data.count / 4).map { raw.loadUnaligned(fromByteOffset: $0 * 4, as: Float.self) }
         }
+    }
+
+    // MARK: History
+
+    /// Every finished game of a profile, oldest first. Kept apart from the records, so dropping old records keeps the scores.
+    func games(_ profile: UUID) -> [GameResult] { history(profile, "games.json") }
+
+    func appendGame(_ game: GameResult, to profile: UUID) throws {
+        try writeHistory(Array((games(profile) + [game]).suffix(historyLimit)), profile, "games.json")
+    }
+
+    /// Every training of a profile's networks, oldest first.
+    func trainings(_ profile: UUID) -> [TrainingRun] { history(profile, "trainings.json") }
+
+    func appendTraining(_ run: TrainingRun, to profile: UUID) throws {
+        try writeHistory(Array((trainings(profile) + [run]).suffix(historyLimit)), profile, "trainings.json")
+    }
+
+    private var historyLimit: Int { 2000 }
+
+    private func history<Item: Decodable>(_ profile: UUID, _ name: String) -> [Item] {
+        guard let data = try? Data(contentsOf: folder(profile).appendingPathComponent(name)) else { return [] }
+        return (try? JSONDecoder().decode([Item].self, from: data)) ?? []
+    }
+
+    private func writeHistory<Item: Encodable>(_ items: [Item], _ profile: UUID, _ name: String) throws {
+        try fileManager.createDirectory(at: folder(profile), withIntermediateDirectories: true)
+        try JSONEncoder().encode(items).write(to: folder(profile).appendingPathComponent(name), options: .atomic)
     }
 
     // MARK: Networks

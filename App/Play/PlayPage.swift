@@ -255,7 +255,8 @@ final class PlayPage: NSObject, ObservableObject, WKNavigationDelegate, WKScript
       }, true);
       window.__localAIPlay = {
         tap: (x, y, ms) => stroke([[x, y]], ms),
-        swipe: (x1, y1, x2, y2) => stroke([[x1, y1], [x2, y2]], 160),
+        // Short, so that steering games get their next decision sooner; still 5 moves of one frame each.
+        swipe: (x1, y1, x2, y2) => stroke([[x1, y1], [x2, y2]], 80),
         key: async name => key(name)
       };
     })();

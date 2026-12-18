@@ -76,6 +76,48 @@ final class DecisionTests: XCTestCase {
         XCTAssertLessThan(try XCTUnwrap(result.report.baselineAccuracy), 0.75)
         let decoded = try PropertyListDecoder().decode(PolicyNetwork.self, from: PropertyListEncoder().encode(result.network))
         XCTAssertEqual(decoded, result.network)
+        // The loss curves start before training and fall on both the training and the held-out examples.
+        let report = result.report
+        XCTAssertGreaterThan(report.passes, 0)
+        XCTAssertLessThanOrEqual(report.trainingLoss.count, 100)
+        XCTAssertLessThan(try XCTUnwrap(report.trainingLoss.last), try XCTUnwrap(report.trainingLoss.first) * 0.5)
+        XCTAssertLessThan(try XCTUnwrap(report.validationLoss.last), try XCTUnwrap(report.validationLoss.first) * 0.7)
+        let run = TrainingRun(network: "network", report: report)
+        XCTAssertEqual(run.pass(report.trainingLoss.count - 1, of: report.trainingLoss.count), Double(report.passes))
+        XCTAssertEqual(try JSONDecoder().decode(TrainingRun.self, from: JSONEncoder().encode(run)), run)
+    }
+
+    func testStalledScoreEndsTheGameAndDropsTheMovesAfterTheCrash() {
+        let start = Date()
+        var game = GameTracker()
+        let ids = (0..<4).map { _ in UUID() }
+        game.observe(score: 0, previous: nil, at: start)
+        XCTAssertFalse(game.stalled(after: 300, at: start.addingTimeInterval(5)), "a score that never rose is a game not started")
+        for (index, id) in ids.enumerated() {
+            let time = start.addingTimeInterval(Double(index) * 0.2)
+            // The score rises at the first three looks, and stops at the fourth: the crash came after the third move.
+            game.observe(score: index < 3 ? Double(index + 1) * 30 : 90, previous: index == 0 ? 0 : Double(min(index, 3)) * 30, at: time)
+            game.moved(id, at: time.addingTimeInterval(0.05), policy: .corrected, trainedSamples: 100)
+        }
+        XCTAssertFalse(game.stalled(after: 300, at: start.addingTimeInterval(0.6)))
+        XCTAssertTrue(game.stalled(after: 300, at: start.addingTimeInterval(0.75)))
+        XCTAssertFalse(game.stalled(after: 0, at: start.addingTimeInterval(9)), "0 turns it off")
+        let crash = game.crash()
+        XCTAssertEqual(crash.after, [ids[3]])
+        XCTAssertEqual(crash.last, ids[2])
+        XCTAssertEqual(game.result(score: 90, model: "m")?.steps, 4)
+        XCTAssertEqual(game.result(score: 90, model: "m")?.policy, .corrected)
+        XCTAssertNil(GameTracker().result(score: 1, model: nil))
+    }
+
+    func testPlayStats() {
+        XCTAssertEqual(PlayStats.movingAverage([2, 4, 6, 8], window: 2), [2, 3, 5, 7])
+        XCTAssertEqual(PolicyNetwork.thinned(Array(0..<1000).map(Double.init), limit: 5), [0, 249, 499, 749, 999])
+        let summary = PlayStats.summary([1, 3])
+        XCTAssertEqual(summary?.mean, 2)
+        XCTAssertEqual(summary?.standardError ?? 0, 1, accuracy: 1e-9)
+        // A negative weight is the loss of not avoiding the action: low when the action is unlikely.
+        XCTAssertLessThan(PolicyNetwork.loss(scores: [5, 0], action: 1, weight: -1), PolicyNetwork.loss(scores: [0, 5], action: 1, weight: -1))
     }
 
     func testNegativeWeightLowersTheActionAndPositiveRaisesIt() {

@@ -35,9 +35,10 @@ struct PlayProfileEditor: View {
                         ForEach(PlayProfile.imageWidths, id: \.self) { Text("\($0) px").tag($0) }
                     }
                     Toggle("高速モード（学習した小さなネットワークだけで操作）", isOn: $profile.fastMode)
+                    Toggle("学習した補正を使う（オフでモデルだけと比較）", isOn: $profile.usesLearning)
                     VStack(alignment: .leading) {
-                        Text("ランダムな操作の割合 \(Int(profile.exploration * 100))%")
-                        Slider(value: $profile.exploration, in: 0...0.5, step: 0.01)
+                        Text("ランダムな操作の割合 \(Int(profile.exploration * 100))%" + (profile.exploration >= 1 ? "（比較用のランダム操作）" : ""))
+                        Slider(value: $profile.exploration, in: 0...1, step: 0.01)
                     }
                     TextField("スコアを返す JavaScript（任意）", text: $profile.scoreScript, axis: .vertical)
                         .font(.footnote.monospaced())
@@ -47,6 +48,12 @@ struct PlayProfileEditor: View {
                         .font(.footnote.monospaced())
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
+                    Stepper(
+                        profile.stallMilliseconds == 0
+                            ? "スコアが止まったらゲームオーバー: しない"
+                            : "スコアが \(profile.stallMilliseconds) ms 止まったらゲームオーバー",
+                        value: $profile.stallMilliseconds, in: 0...3000, step: 100
+                    )
                     Toggle("ゲームオーバーをモデルに判定させる", isOn: $profile.judgeOverWithModel)
                         .disabled(!profile.overScript.isEmpty)
                     Picker("ゲームオーバー後", selection: restartChoice) {
