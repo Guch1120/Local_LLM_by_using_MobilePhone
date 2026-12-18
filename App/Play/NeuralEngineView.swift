@@ -33,10 +33,14 @@ struct NeuralEngineView: View {
                     if let error = report.error {
                         Text(error).foregroundStyle(.red)
                     } else {
-                        LabeledContent("1 回の判断（中央値）", value: String(format: "%.1f ms", report.medianMilliseconds))
-                        LabeledContent("最速", value: String(format: "%.1f ms", report.minimumMilliseconds))
+                        LabeledContent("1 回の判断（部分の合計）", value: String(format: "%.1f ms", report.totalMilliseconds))
                         let parts = report.chunkMilliseconds.map { String(format: "%.1f", $0) }
-                        LabeledContent("部分ごと", value: parts.joined(separator: " / "))
+                        LabeledContent("部分ごと（ms）", value: parts.joined(separator: " / "))
+                        let memory = report.chunkMegabytes.map { String(format: "%.0f", $0) }
+                        LabeledContent("部分ごとのメモリ（MB）", value: memory.joined(separator: " / "))
+                        ForEach(Array(report.placements.enumerated()), id: \.offset) { index, placement in
+                            LabeledContent("部分 \(index + 1) の処理先", value: placement)
+                        }
                         LabeledContent("読み込み", value: String(format: "%.1f s", report.loadSeconds))
                         if let difference = report.maxDifference, let same = report.sameAnswers,
                            let checked = report.checked {
