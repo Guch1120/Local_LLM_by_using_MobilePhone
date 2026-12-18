@@ -122,6 +122,9 @@ struct SettingsView: View {
                     Text("Multi-Token Prediction は LiteRT-LM の実験的なデコード機能です。速度とメモリへの影響は iPhone 上での計測が必要です。")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
+                    #if arch(arm64)
+                    NavigationLink("Neural Engine（Core ML）の計測") { NeuralEngineView() }
+                    #endif
                     LabeledContent("USB 転送", value: "PC 側の iproxy")
                     Text("USB 転送は PC 側の usbmuxd / libimobiledevice が行います。")
                         .font(.footnote)

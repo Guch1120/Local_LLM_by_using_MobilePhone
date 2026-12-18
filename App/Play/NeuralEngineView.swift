@@ -1,0 +1,66 @@
+#if arch(arm64)
+import CoreML
+import SwiftUI
+
+/// Measures a decision model converted to Core ML on the Neural Engine, the GPU and both, against llama.cpp's own
+/// logits for the same inputs. The model folders are copied into Application Support/CoreML from the PC.
+struct NeuralEngineView: View {
+    @State private var folders: [URL] = []
+    @State private var reports: [NeuralEngineReport] = []
+    @State private var running: String?
+
+    var body: some View {
+        List {
+            Section {
+                if folders.isEmpty {
+                    Text("Core ML のモデルがありません。PC で変換したフォルダを Application Support/CoreML に入れてください。")
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(folders, id: \.self) { folder in
+                    Button("「\(folder.lastPathComponent)」を計測") { Task { await measure(folder) } }
+                        .disabled(running != nil)
+                }
+                if let running { Label(running, systemImage: "hourglass") }
+            } footer: {
+                Text("同じ入力で、llama.cpp（GPU）が出したスコアとの差と、答え（A/B/C）が一致した数も調べます。初回は端末上でのコンパイルに時間がかかります。")
+            }
+            ForEach(reports) { report in
+                Section(report.units) {
+                    if let error = report.error {
+                        Text(error).foregroundStyle(.red)
+                    } else {
+                        LabeledContent("1 回の判断（中央値）", value: String(format: "%.1f ms", report.medianMilliseconds))
+                        LabeledContent("最速", value: String(format: "%.1f ms", report.minimumMilliseconds))
+                        let parts = report.chunkMilliseconds.map { String(format: "%.1f", $0) }
+                        LabeledContent("部分ごと", value: parts.joined(separator: " / "))
+                        LabeledContent("読み込み", value: String(format: "%.1f s", report.loadSeconds))
+                        if let difference = report.maxDifference, let same = report.sameAnswers,
+                           let checked = report.checked {
+                            LabeledContent("llama.cpp との差（最大）", value: String(format: "%.3f", difference))
+                            LabeledContent("答えの一致", value: "\(same)/\(checked)")
+                        }
+                    }
+                    LabeledContent("発熱状態（前→後）", value: report.thermalState)
+                }
+            }
+        }
+        .navigationTitle("Neural Engine の計測")
+        .onAppear { folders = NeuralEngineModel.folders() }
+    }
+
+    private func measure(_ folder: URL) async {
+        reports = []
+        for choice in NeuralEngineReport.choices {
+            running = "\(choice.0) で計測中…"
+            let report = await Task.detached(priority: .userInitiated) {
+                await NeuralEngineReport.measure(folder: folder, units: choice)
+            }.value
+            reports.append(report)
+        }
+        running = nil
+        if let data = try? JSONEncoder().encode(reports) {
+            try? data.write(to: folder.appendingPathComponent("benchmark.json"))
+        }
+    }
+}
+#endif
