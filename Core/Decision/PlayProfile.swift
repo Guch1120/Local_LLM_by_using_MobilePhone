@@ -109,7 +109,7 @@ struct PlayProfile: Codable, Sendable, Equatable, Identifiable {
 
 /// Ready-made sets of actions to start a profile from.
 enum PlayActionPreset: String, CaseIterable, Identifiable {
-    case swipes, arrows, sides, oneButton, grid
+    case swipes, arrows, sides, drag, oneButton, grid
 
     var id: String { rawValue }
 
@@ -118,6 +118,7 @@ enum PlayActionPreset: String, CaseIterable, Identifiable {
         case .swipes: return "上下左右にスワイプ（2048 など）"
         case .arrows: return "矢印キー"
         case .sides: return "画面の左・右をタップ"
+        case .drag: return "左右に少しドラッグ（車線を移動するゲームなど）"
         case .oneButton: return "タップするか待つか"
         case .grid: return "画面を 3×3 に分けてタップ"
         }
@@ -141,6 +142,18 @@ enum PlayActionPreset: String, CaseIterable, Identifiable {
                 PlayAction(id: "left", description: "tap the left side", gesture: .tap(atX: 0.17, atY: 0.6)),
                 PlayAction(id: "stay", description: "do nothing", gesture: .wait),
                 PlayAction(id: "right", description: "tap the right side", gesture: .tap(atX: 0.83, atY: 0.6))
+            ]
+        case .drag:
+            // 0.155 of a 402-point-wide view is about 62 points: one lane in games steered by dragging, such as 走り屋ハム.
+            // "stay" touches without moving, which also starts games that wait for the first touch.
+            return [
+                PlayAction(
+                    id: "left", description: "move one lane to the left", gesture: .swipe(fromX: 0.5, fromY: 0.7, toX: 0.345, toY: 0.7)
+                ),
+                PlayAction(id: "stay", description: "stay in the current lane", gesture: .tap(atX: 0.5, atY: 0.7)),
+                PlayAction(
+                    id: "right", description: "move one lane to the right", gesture: .swipe(fromX: 0.5, fromY: 0.7, toX: 0.655, toY: 0.7)
+                )
             ]
         case .oneButton:
             return [
