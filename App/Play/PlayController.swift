@@ -259,10 +259,7 @@ extension PlayController {
             lastScore = newScore ?? lastScore
             score = lastScore
             let stalled = game.stalled(after: profile.stallMilliseconds)
-            if stalled {
-                await dropAfterCrash(game, profile)
-                previous = nil
-            }
+            if stalled { await dropAfterCrash(game, profile); previous = nil }
             if await gameIsOver(stalled, profile, image: shot.jpeg, model: fast == nil || model.image ? model.id : nil) {
                 if var last = previous?.record {
                     last.reward -= 1
@@ -301,9 +298,7 @@ extension PlayController {
             if Double.random(in: 0..<1, using: &generator) < profile.exploration {
                 chosen = Int.random(in: profile.actions.indices, using: &generator)
             }
-            let used = profile.exploration >= 1 ? nil : currentFast ?? actionNetwork
-            let policy: GameResult.Policy = profile.exploration >= 1 ? .random
-                : currentFast != nil ? .fast : actionNetwork != nil ? .corrected : .model
+            let (policy, used) = Self.policy(profile, fast: currentFast, network: actionNetwork)
             choices = profile.actions.indices.map {
                 Choice(id: profile.actions[$0].id, probability: probabilities[$0], chosen: $0 == chosen)
             }
@@ -338,6 +333,15 @@ extension PlayController {
         let gesture = profile.actions.first { $0.id == record.action }?.gesture
         if gesture != .wait, PixelGrid.change(grids.0, grids.1) < 0.002 { reward -= 0.3 }
         return reward
+    }
+
+    /// How a move was chosen, and the network that chose it.
+    private static func policy(
+        _ profile: PlayProfile, fast: PolicyNetwork?, network: PolicyNetwork?
+    ) -> (GameResult.Policy, PolicyNetwork?) {
+        if profile.exploration >= 1 { return (.random, nil) }
+        if let fast { return (.fast, fast) }
+        return network.map { (.corrected, $0) } ?? (.model, nil)
     }
 
     private enum Decision {
