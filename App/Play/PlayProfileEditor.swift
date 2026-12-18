@@ -30,7 +30,11 @@ struct PlayProfileEditor: View {
                 }
                 actionsSection
                 Section {
-                    Stepper("間隔 \(profile.intervalMilliseconds) ms", value: $profile.intervalMilliseconds, in: 0...5000, step: 100)
+                    Stepper("間隔 \(profile.intervalMilliseconds) ms", value: $profile.intervalMilliseconds, in: 0...5000, step: 50)
+                    Picker("モデルに見せる画像の幅", selection: $profile.imageWidth) {
+                        ForEach(PlayProfile.imageWidths, id: \.self) { Text("\($0) px").tag($0) }
+                    }
+                    Toggle("高速モード（学習した小さなネットワークだけで操作）", isOn: $profile.fastMode)
                     VStack(alignment: .leading) {
                         Text("ランダムな操作の割合 \(Int(profile.exploration * 100))%")
                         Slider(value: $profile.exploration, in: 0...0.5, step: 0.01)
@@ -57,6 +61,9 @@ struct PlayProfileEditor: View {
                         "例: スコアが #score に表示されるなら document.querySelector('#score').textContent。"
                             + "スコアの増加は良い結果、ゲームオーバーと画面が変わらない操作は悪い結果として学習に使います。"
                             + "スクリプトは最上位のページで動くため、別サイトの iframe の中は読めません。"
+                            + "画像の幅を小さくすると速くなります（d1-2B で 360 px は約 240 ms、256 px は約 150 ms）。"
+                            + "高速モードはモデルを使わず、画面の縮小画像から学習したネットワークだけで数 ms で選びます。"
+                            + "使うには先に学習が必要で、画面の見た目だけで決まる単純なゲーム向けです。"
                     )
                 }
                 if !isNew {

@@ -64,12 +64,40 @@ struct PlayView: View {
             .disabled(controller.mode != .idle)
         }
         ToolbarItemGroup(placement: .topBarTrailing) {
+            modelMenu
             Button { showsDetails = true } label: { Image(systemName: "chart.bar") }
                 .accessibilityLabel("記録と学習")
             Button { editing = controller.profile } label: { Image(systemName: "slider.horizontal.3") }
                 .accessibilityLabel("ゲームの設定")
                 .disabled(controller.mode != .idle || controller.profile == nil)
         }
+    }
+
+    /// Installed models that can read images; any of them can play, and each keeps its own learning.
+    private var modelMenu: some View {
+        let models = appState.installedModels.filter { $0.projectorPath != nil }
+        return Menu {
+            Section("画面を見て操作するモデル") {
+                ForEach(models) { model in
+                    Button {
+                        Task { await controller.switchModel(model.id) }
+                    } label: {
+                        if model.id == controller.modelName {
+                            Label(model.name, systemImage: "checkmark")
+                        } else {
+                            Text(model.name)
+                        }
+                    }
+                }
+            }
+            if models.isEmpty {
+                Text("画像を読めるモデルがありません。モデルタブの Hugging Face 検索（用途「意思決定」）から mmproj と一緒に入れてください。")
+            }
+        } label: {
+            Image(systemName: appState.modelLoading ? "hourglass" : "cpu")
+        }
+        .accessibilityLabel("モデルを選ぶ")
+        .disabled(controller.mode != .idle || appState.modelLoading)
     }
 
     private var panel: some View {
@@ -81,6 +109,9 @@ struct PlayView: View {
                         .buttonStyle(.borderedProminent)
                     Button { controller.startRecording() } label: { Label("自分で操作", systemImage: "record.circle") }
                         .buttonStyle(.bordered)
+                    Button { controller.tryOnce() } label: { Label("試す", systemImage: "eye") }
+                        .buttonStyle(.bordered)
+                        .accessibilityHint("今の画面でモデルが選ぶ操作を表示します。操作はしません。")
                     Spacer(minLength: 0)
                     Button { controller.startTraining() } label: { Label("学習", systemImage: "brain") }
                         .buttonStyle(.bordered)
@@ -141,8 +172,16 @@ struct PlayView: View {
         if controller.mode == .playing {
             parts.append("\(controller.steps) 手")
             if let score = controller.score { parts.append("スコア \(score.formatted())") }
-            if let time = controller.lastMilliseconds { parts.append("\(Int(time)) ms/手") }
-            parts.append(controller.networkActive ? "学習済みの補正あり" : "モデルのみ")
+            if let time = controller.lastMilliseconds {
+                var text = "\(Int(time)) ms/手"
+                if let shot = controller.lastShotMilliseconds, let choice = controller.lastChoiceMilliseconds {
+                    text += "（撮影 \(Int(shot))・判断 \(Int(choice))）"
+                }
+                parts.append(text)
+            }
+            parts.append(controller.fastActive ? "高速モード" : controller.networkActive ? "学習済みの補正あり" : "モデルのみ")
+        } else if controller.mode == .idle, controller.status.isEmpty {
+            parts.append(controller.modelName.map { "モデル: \($0)" } ?? "モデルが読み込まれていません")
         }
         return parts.joined(separator: " · ")
     }

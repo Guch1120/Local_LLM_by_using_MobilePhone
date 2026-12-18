@@ -44,7 +44,8 @@ enum ModelUse: String, CaseIterable, Identifiable, Sendable {
     case any
     case text
     case vision
-    /// Decision models (LiquidAI d1, Jev-Vision, ...), found by the tags their authors give them.
+    /// Models for the Play tab: decision models (LiquidAI d1, Jev-Vision, ...), found by the tags their authors give them
+    /// and listed first, then every model that reads images, since any of them can be asked to choose.
     case decision
 
     var id: String { rawValue }
@@ -61,9 +62,9 @@ enum ModelUse: String, CaseIterable, Identifiable, Sendable {
     /// Hugging Face task tags that belong to this use; empty means no filter.
     var pipelineTags: [String] {
         switch self {
-        case .any, .decision: return []
+        case .any: return []
         case .text: return ["text-generation"]
-        case .vision: return ["image-text-to-text", "any-to-any"]
+        case .vision, .decision: return ["image-text-to-text", "any-to-any"]
         }
     }
 
@@ -207,23 +208,29 @@ struct HuggingFaceClient: Sendable {
 
     /// Most downloaded repositories first. A use with several task tags or tags is searched once per tag.
     func search(query: String, ggufOnly: Bool, use: ModelUse = .any) async throws -> [HuggingFaceModelSummary] {
-        let searches: [(pipelineTag: String?, tag: String?)] = use.pipelineTags.map { ($0, nil) } + use.tags.map { (nil, $0) }
+        let searches: [(pipelineTag: String?, tag: String?)] = use.tags.map { (nil, $0) } + use.pipelineTags.map { ($0, nil) }
         var found: [HuggingFaceModelSummary] = []
+        var tagged = Set<String>()
         for search in searches.isEmpty ? [(nil, nil)] : searches {
             guard let url = Self.searchURL(query: query, ggufOnly: ggufOnly, pipelineTag: search.pipelineTag, tag: search.tag) else {
                 throw HuggingFaceError.invalidRepository
             }
-            found += try JSONDecoder().decode([HuggingFaceModelSummary].self, from: try await data(from: url))
+            let page = try JSONDecoder().decode([HuggingFaceModelSummary].self, from: try await data(from: url))
+            if search.tag != nil { tagged.formUnion(page.map(\.id)) }
+            found += page
         }
-        return Self.merged(found)
+        return Self.merged(found, first: tagged)
     }
 
-    /// Removes repositories listed twice and sorts by downloads.
-    static func merged(_ results: [HuggingFaceModelSummary], limit: Int = 40) -> [HuggingFaceModelSummary] {
+    /// Removes repositories listed twice and sorts by downloads, the repositories in `first` ahead of the rest.
+    static func merged(_ results: [HuggingFaceModelSummary], first: Set<String> = [], limit: Int = 40) -> [HuggingFaceModelSummary] {
         var seen = Set<String>()
         return Array(
             results.filter { seen.insert($0.id).inserted }
-                .sorted { $0.downloads > $1.downloads }
+                .sorted { lhs, rhs in
+                    let lhsFirst = first.contains(lhs.id), rhsFirst = first.contains(rhs.id)
+                    return lhsFirst == rhsFirst ? lhs.downloads > rhs.downloads : lhsFirst
+                }
                 .prefix(limit)
         )
     }

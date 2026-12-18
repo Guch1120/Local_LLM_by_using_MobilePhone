@@ -83,6 +83,13 @@ final class HuggingFaceTests: XCTestCase {
             HuggingFaceModelSummary(id: "c/any", downloads: 20, pipelineTag: "any-to-any")
         ], limit: 2)
         XCTAssertEqual(merged.map(\.id), ["b/any", "c/any"])
+        // Tagged decision models come before ordinary image models, however often those are downloaded.
+        XCTAssertEqual(ModelUse.decision.pipelineTags, ModelUse.vision.pipelineTags)
+        let decisionFirst = HuggingFaceClient.merged([
+            HuggingFaceModelSummary(id: "b/any", downloads: 30, pipelineTag: "any-to-any"),
+            HuggingFaceModelSummary(id: "d/d1", downloads: 5, pipelineTag: "image-text-to-text")
+        ], first: ["d/d1"])
+        XCTAssertEqual(decisionFirst.map(\.id), ["d/d1", "b/any"])
 
         let json = #"[{"id": "x/y", "pipeline_tag": "image-text-to-text"}]"#
         let decoded = try? JSONDecoder().decode([HuggingFaceModelSummary].self, from: Data(json.utf8))

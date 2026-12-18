@@ -28,6 +28,11 @@ final class PlayController: ObservableObject {
     @Published private(set) var status = ""
     @Published private(set) var choices: [Choice] = []
     @Published private(set) var lastMilliseconds: Double?
+    /// Where the last step's time went: taking the picture, and choosing.
+    @Published private(set) var lastShotMilliseconds: Double?
+    @Published private(set) var lastChoiceMilliseconds: Double?
+    /// Whether the current play chooses with the fast mode's network alone.
+    @Published private(set) var fastActive = false
     @Published private(set) var score: Double?
     @Published private(set) var steps = 0
     @Published private(set) var games = 0
@@ -38,12 +43,16 @@ final class PlayController: ObservableObject {
     @Published private(set) var report: PolicyTrainingReport?
     /// Whether the learned network is used for the current model and profile.
     @Published private(set) var networkActive = false
+    /// The loaded model, nil when none is loaded.
+    @Published private(set) var modelName: String?
 
     let page = PlayPage()
     private let store = ExperienceStore()
     private weak var appState: AppState?
     private var loop: Task<Void, Never>?
     private var network: PolicyNetwork?
+    /// The fast mode's network, which reads only the colour grid.
+    private var gridNetwork: PolicyNetwork?
     private var nextEpisode = 1
     /// The newest screen while a person plays, and the one from just before their touch.
     private var latestShot: Shot?
@@ -88,6 +97,7 @@ final class PlayController: ObservableObject {
         nextEpisode = (records.map(\.episode).max() ?? 0) + 1
         countRecords(records)
         network = await store.network(profile.id)
+        gridNetwork = await store.network(profile.id, name: Self.gridNetworkName)
         report = nil
         choices = []
         // The counts on screen belong to one game.
@@ -132,6 +142,7 @@ final class PlayController: ObservableObject {
         guard let profile, mode == .idle else { return }
         await store.erase(profile.id)
         network = nil
+        gridNetwork = nil
         report = nil
         nextEpisode = 1
         countRecords([])
@@ -201,20 +212,35 @@ final class PlayController: ObservableObject {
 
 extension PlayController {
     private func play(_ profile: PlayProfile) async {
-        guard let model = await usableModel() else { mode = .idle; return }
-        let key = featureKey(model: model.id, profile)
+        let fast = profile.fastMode ? usableGridNetwork(profile) : nil
+        let model: (id: String, image: Bool, decisions: Bool)
+        if let loaded = await appState?.loadedDecisionModel(), fast != nil || loaded.image {
+            model = loaded
+        } else if fast != nil {
+            model = (Self.gridNetworkName, false, false)
+        } else {
+            guard let usable = await usableModel() else { mode = .idle; return }
+            model = usable
+        }
+        let key = fast == nil ? featureKey(model: model.id, profile) : Self.gridNetworkName
         let actionNetwork = network.flatMap { $0.featureKey == key && $0.actions == profile.actionIDs ? $0 : nil }
         networkActive = actionNetwork != nil
+        fastActive = fast != nil
         var previous: (record: PlayRecord, grid: [Float])?
         var lastScore = await readScore(profile)
         var generator = SystemRandomNumberGenerator()
-        status = "プレイ中（\(model.id)）"
+        if profile.fastMode, fast == nil {
+            status = "高速モードは学習のあとで使えます。今回はモデルで操作します。"
+            try? await Task.sleep(for: .seconds(2))
+        }
+        status = fast == nil ? "プレイ中（\(model.id)）" : "プレイ中（高速モード）"
         while !Task.isCancelled, mode == .playing {
             let started = Date()
-            guard let shot = await page.snapshot(), let grid = PixelGrid.values(shot.image) else {
+            guard let shot = await page.snapshot(width: CGFloat(profile.imageWidth)), let grid = PixelGrid.values(shot.image) else {
                 try? await Task.sleep(for: .milliseconds(300))
                 continue
             }
+            lastShotMilliseconds = Date().timeIntervalSince(started) * 1000
             let newScore = await readScore(profile)
             if var last = previous {
                 last.record.reward += reward(after: last.record, profile, scores: (lastScore, newScore), grids: (last.grid, grid))
@@ -223,7 +249,7 @@ extension PlayController {
             }
             lastScore = newScore ?? lastScore
             score = lastScore
-            if await isOver(profile, image: shot.jpeg, model: model.id) {
+            if await isOver(profile, image: shot.jpeg, model: fast == nil || model.image ? model.id : nil) {
                 if var last = previous?.record {
                     last.reward -= 1
                     try? await store.update(last, in: profile.id)
@@ -233,23 +259,34 @@ extension PlayController {
                 lastScore = await readScore(profile)
                 continue
             }
-            let request = DecisionRequest(
-                id: UUID().uuidString, model: model.id, state: profile.situation,
-                images: [ImageInput(data: shot.jpeg, mimeType: "image/jpeg")], question: question(profile), wantsFeatures: true
-            )
-            let result: DecisionResult
-            do {
-                result = try await appState?.decideOnDevice(request) ?? DecisionResult(scores: [])
-            } catch InferenceError.requestInProgress {
-                try? await Task.sleep(for: .milliseconds(200))
-                continue
-            } catch {
-                status = "判断に失敗しました: \(error.localizedDescription)"
-                break
+            let choosing = Date()
+            let prior: [Float], features: [Float], scores: [Double]
+            if let fast {
+                prior = [Float](repeating: 0, count: profile.actions.count)
+                features = grid
+                scores = fast.scores(features: grid, prior: prior)
+            } else {
+                let request = DecisionRequest(
+                    id: UUID().uuidString, model: model.id, state: profile.situation,
+                    images: [ImageInput(data: shot.jpeg, mimeType: "image/jpeg")], question: question(profile), wantsFeatures: true
+                )
+                let result: DecisionResult
+                do {
+                    result = try await appState?.decideOnDevice(request) ?? DecisionResult(scores: [])
+                } catch InferenceError.requestInProgress {
+                    try? await Task.sleep(for: .milliseconds(200))
+                    continue
+                } catch {
+                    status = "判断に失敗しました: \(error.localizedDescription)"
+                    break
+                }
+                guard result.scores.count == profile.actions.count else { break }
+                prior = result.scores.map(Float.init)
+                features = result.features + grid
+                scores = actionNetwork?.scores(features: features, prior: prior) ?? result.scores
             }
-            guard result.scores.count == profile.actions.count, !Task.isCancelled, mode == .playing else { break }
-            let prior = result.scores.map(Float.init), features = result.features + grid
-            let scores = actionNetwork?.scores(features: features, prior: prior) ?? result.scores
+            guard !Task.isCancelled, mode == .playing else { break }
+            lastChoiceMilliseconds = Date().timeIntervalSince(choosing) * 1000
             let probabilities = DecisionResult.softmax(scores)
             var chosen = probabilities.indices.max { probabilities[$0] < probabilities[$1] } ?? 0
             if Double.random(in: 0..<1, using: &generator) < profile.exploration {
@@ -326,12 +363,13 @@ extension PlayController {
     }
 
 
-    private func isOver(_ profile: PlayProfile, image: Data, model: String) async -> Bool {
+    /// `model` is nil when no model that reads images is loaded; then only the script can tell.
+    private func isOver(_ profile: PlayProfile, image: Data, model: String?) async -> Bool {
         if !profile.overScript.trimmingCharacters(in: .whitespaces).isEmpty {
             let value = await page.evaluate(profile.overScript)
             return (value as? Bool) ?? ((value as? Int).map { $0 != 0 } ?? false)
         }
-        guard profile.judgeOverWithModel else { return false }
+        guard profile.judgeOverWithModel, let model else { return false }
         overChecks += 1
         guard overChecks % 5 == 0 else { return false }
         let question = DecisionQuestion.yesNo(
@@ -354,7 +392,7 @@ extension PlayController {
         var skipped = 0
         while !Task.isCancelled, mode == .recording {
             let started = Date()
-            if let shot = await page.snapshot(), let grid = PixelGrid.values(shot.image) {
+            if let shot = await page.snapshot(width: CGFloat(profile.imageWidth)), let grid = PixelGrid.values(shot.image) {
                 // A whole interval without input counts as choosing to wait, when the game has such an action.
                 if let previous = latestShot, inputsSinceShot == 0, let wait = profile.waitIndex {
                     skipped += 1
@@ -450,50 +488,101 @@ extension PlayController {
         }
     }
 
-    /// Reads every saved screen that the current model has not read yet, then trains the network from scratch.
+    /// Reads every saved screen that the current model has not read yet, then trains the networks from scratch: the one that
+    /// corrects the model, when a model that reads images is loaded, and the fast mode's, which needs no model.
     private func train(_ profile: PlayProfile) async {
-        guard let model = await usableModel() else { return }
-        let key = featureKey(model: model.id, profile)
+        let model = await appState?.loadedDecisionModel().flatMap { $0.image ? $0 : nil }
         var records = await store.records(profile.id).filter { record in profile.actions.contains { $0.id == record.action } }
-        let missing = records.indices.filter { records[$0].featureKey != key }
         trainingProgress = 0
         defer { trainingProgress = nil }
+        let weights = PlayReturns.weights(for: records)
+        var messages: [String] = []
+        if let model {
+            let key = featureKey(model: model.id, profile)
+            guard await readMissing(&records, key: key, model: model.id, profile) else { return }
+            var samples: [PolicySample] = []
+            for (index, record) in records.enumerated() where weights[index] != 0 && record.featureKey == key {
+                guard let action = profile.actions.firstIndex(where: { $0.id == record.action }),
+                      let features = await store.features(record.id, profile.id) else { continue }
+                samples.append(PolicySample(
+                    features: features, prior: record.prior, action: action, weight: weights[index],
+                    demonstration: record.source == .human
+                ))
+            }
+            if samples.count >= 10 {
+                status = "学習中（\(samples.count) 件）"
+                guard let trained = await fit(samples, actions: profile.actionIDs, key: key, progress: 0.7...0.85) else {
+                    status = "学習を中止しました。"
+                    return
+                }
+                network = trained.network
+                report = trained.report
+                try? await store.saveNetwork(trained.network, profile.id)
+                messages.append("モデルの補正 \(samples.count) 件")
+            }
+        }
+        // The fast mode's network: every saved feature file ends with the colour grid.
+        var gridSamples: [PolicySample] = []
+        let silent = [Float](repeating: 0, count: profile.actions.count)
+        for (index, record) in records.enumerated() where weights[index] != 0 {
+            guard let action = profile.actions.firstIndex(where: { $0.id == record.action }),
+                  let features = await store.features(record.id, profile.id), features.count >= PixelGrid.count else { continue }
+            gridSamples.append(PolicySample(
+                features: Array(features.suffix(PixelGrid.count)), prior: silent, action: action, weight: weights[index],
+                demonstration: record.source == .human
+            ))
+        }
+        if gridSamples.count >= 10 {
+            status = "高速モード用に学習中（\(gridSamples.count) 件）"
+            let name = Self.gridNetworkName
+            guard let trained = await fit(gridSamples, actions: profile.actionIDs, key: name, progress: 0.85...1) else {
+                status = "学習を中止しました。"
+                return
+            }
+            gridNetwork = trained.network
+            try? await store.saveNetwork(trained.network, profile.id, name: name)
+            let accuracy = trained.report.learnedAccuracy.map { "、一致率 \(Int($0 * 100))%" } ?? ""
+            messages.append("高速モード \(gridSamples.count) 件\(accuracy)")
+        }
+        await refreshNetworkState()
+        if messages.isEmpty {
+            status = "学習に使える記録が足りません（10 件未満）。デモを記録するか、スコアやゲームオーバーを取れるようにしてください。"
+        } else {
+            status = "学習しました（" + messages.joined(separator: "・") + "）。"
+                + (model == nil ? "モデルが読み込まれていないため、モデルの補正は学習していません。" : "")
+        }
+    }
+
+    /// Lets the model read the saved screens it has not read; false when it stops answering or training is stopped.
+    private func readMissing(_ records: inout [PlayRecord], key: String, model: String, _ profile: PlayProfile) async -> Bool {
+        let missing = records.indices.filter { records[$0].featureKey != key }
         for (done, index) in missing.enumerated() {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled else { return false }
             status = "記録した画面をモデルで読み直しています（\(done + 1)/\(missing.count)）"
             trainingProgress = Double(done) / Double(missing.count) * 0.7
             guard let jpeg = await store.image(records[index].id, profile.id), let grid = PixelGrid.values(jpeg: jpeg)?.values else {
                 continue
             }
             let request = DecisionRequest(
-                id: UUID().uuidString, model: model.id, state: profile.situation,
+                id: UUID().uuidString, model: model, state: profile.situation,
                 images: [ImageInput(data: jpeg, mimeType: "image/jpeg")], question: question(profile), wantsFeatures: true
             )
             guard let result = await decideWhenFree(request) else {
                 status = "モデルが応答しないため、学習を中止しました。"
-                return
+                return false
             }
             records[index].featureKey = key
             records[index].prior = result.scores.map(Float.init)
             try? await store.update(records[index], features: result.features + grid, in: profile.id)
         }
         try? await store.save(profile.id)
-        let weights = PlayReturns.weights(for: records)
-        var samples: [PolicySample] = []
-        for (index, record) in records.enumerated() where weights[index] != 0 && record.featureKey == key {
-            guard let action = profile.actions.firstIndex(where: { $0.id == record.action }),
-                  let features = await store.features(record.id, profile.id) else { continue }
-            samples.append(PolicySample(
-                features: features, prior: record.prior, action: action, weight: weights[index],
-                demonstration: record.source == .human
-            ))
-        }
-        guard samples.count >= 10 else {
-            status = "学習に使える記録が足りません（\(samples.count) 件）。デモを記録するか、スコアやゲームオーバーを取れるようにしてください。"
-            return
-        }
-        status = "学習中（\(samples.count) 件）"
-        let actions = profile.actionIDs
+        return true
+    }
+
+    /// Trains away from the main actor, showing the progress within `range`.
+    private func fit(
+        _ samples: [PolicySample], actions: [String], key: String, progress range: ClosedRange<Double>
+    ) async -> (network: PolicyNetwork, report: PolicyTrainingReport)? {
         let progress = ProgressBox()
         let job = Task.detached(priority: .userInitiated) {
             let result = PolicyNetwork.train(samples: samples, actions: actions, featureKey: key) { value in
@@ -505,18 +594,10 @@ extension PlayController {
         }
         while progress.value < 1 {
             if Task.isCancelled { job.cancel() }
-            trainingProgress = 0.7 + 0.3 * progress.value
+            trainingProgress = range.lowerBound + (range.upperBound - range.lowerBound) * progress.value
             try? await Task.sleep(for: .milliseconds(200))
         }
-        guard let trained = await job.value else {
-            status = "学習を中止しました。"
-            return
-        }
-        network = trained.network
-        report = trained.report
-        try? await store.saveNetwork(trained.network, profile.id)
-        await refreshNetworkState()
-        status = "学習しました（\(samples.count) 件）。"
+        return await job.value
     }
 
     /// Waits while the API or the chat holds the model.
@@ -537,7 +618,8 @@ extension PlayController {
 
     private func usableModel() async -> (id: String, image: Bool, decisions: Bool)? {
         guard let model = await appState?.loadedDecisionModel() else {
-            status = "モデルが読み込まれていません。モデルタブで、画像を読める意思決定モデル（例: LiquidAI/d1-2B-GGUF と mmproj）を読み込んでください。"
+            status = "モデルが読み込まれていません。右上の CPU ボタンかモデルタブで、画像を読めるモデル"
+                + "（意思決定モデルの LiquidAI/d1-2B-GGUF など、または mmproj 付きの一般の画像モデル）を読み込んでください。"
             return nil
         }
         guard model.image else {
@@ -547,8 +629,17 @@ extension PlayController {
         return model
     }
 
+    static let gridNetworkName = "grid"
+
+    /// The fast mode's network when it was trained for the current actions.
+    private func usableGridNetwork(_ profile: PlayProfile) -> PolicyNetwork? {
+        gridNetwork.flatMap { $0.actions == profile.actionIDs && $0.inputSize == PixelGrid.count ? $0 : nil }
+    }
+
     private func refreshNetworkState() async {
-        guard let profile, let network, let model = await appState?.loadedDecisionModel() else {
+        let model = await appState?.loadedDecisionModel()
+        modelName = model?.id
+        guard let profile, let network, let model else {
             networkActive = false
             return
         }
@@ -582,5 +673,63 @@ private final class ProgressBox: @unchecked Sendable {
     var value: Double {
         get { lock.withLock { stored } }
         set { lock.withLock { stored = newValue } }
+    }
+}
+
+// MARK: - Models
+
+extension PlayController {
+    /// Loads another installed model. The records and networks of each model are kept apart, so models can be compared.
+    func switchModel(_ id: String) async {
+        guard mode == .idle, let appState, id != modelName else { return }
+        status = "\(id) を読み込んでいます…"
+        await appState.loadModel(id)
+        await refreshNetworkState()
+        status = modelName == id ? "\(id) を読み込みました。" : "\(id) を読み込めませんでした。\(appState.lastError ?? "")"
+    }
+
+    /// Asks the model about the screen as it is now and shows its answer, without doing anything on the page.
+    func tryOnce() {
+        guard mode == .idle, let profile else { return }
+        if let problem = profile.problem { status = problem; return }
+        loop?.cancel()
+        loop = Task { [weak self] in await self?.tryOnScreen(profile) }
+    }
+
+    private func tryOnScreen(_ profile: PlayProfile) async {
+        guard let model = await usableModel() else { return }
+        modelName = model.id
+        guard let shot = await page.snapshot(width: CGFloat(profile.imageWidth)), let grid = PixelGrid.values(shot.image) else {
+            status = "画面を撮影できませんでした。"
+            return
+        }
+        let started = Date()
+        let request = DecisionRequest(
+            id: UUID().uuidString, model: model.id, state: profile.situation,
+            images: [ImageInput(data: shot.jpeg, mimeType: "image/jpeg")], question: question(profile), wantsFeatures: true
+        )
+        let result: DecisionResult
+        do {
+            guard let answer = try await appState?.decideOnDevice(request) else { return }
+            result = answer
+        } catch InferenceError.requestInProgress {
+            status = "ほかの処理がモデルを使っています。少し待ってからもう一度試してください。"
+            return
+        } catch {
+            status = "判断に失敗しました: \(error.localizedDescription)"
+            return
+        }
+        guard !Task.isCancelled, result.scores.count == profile.actions.count else { return }
+        let key = featureKey(model: model.id, profile)
+        let corrector = network.flatMap { $0.featureKey == key && $0.actions == profile.actionIDs ? $0 : nil }
+        let scores = corrector?.scores(features: result.features + grid, prior: result.scores.map(Float.init)) ?? result.scores
+        let probabilities = DecisionResult.softmax(scores)
+        let chosen = probabilities.indices.max { probabilities[$0] < probabilities[$1] } ?? 0
+        choices = profile.actions.indices.map {
+            Choice(id: profile.actions[$0].id, probability: probabilities[$0], chosen: $0 == chosen)
+        }
+        lastMilliseconds = Date().timeIntervalSince(started) * 1000
+        status = "この画面なら「\(profile.actions[chosen].id)」（\(Int(lastMilliseconds ?? 0)) ms"
+            + (corrector == nil ? "、モデルのみ" : "、学習済みの補正あり") + "）。操作はしていません。"
     }
 }

@@ -7,21 +7,19 @@ enum DecisionFormat: Equatable, Sendable {
     case lfmD1
     /// Jev-Vision and other `openjev` models that use its template.
     case jevVision
-    /// Any other chat model: the same question through its chat template, read from the first answer letter.
+    /// Any other model, ordinary chat models and decision types this app has no layout for: the same question through its
+    /// chat template, read from the first answer letter.
     case chat
 
-    /// Decision types whose answer is not read from the next-token scores need a head this app does not have.
     private static let d1Types: Set<String> = ["lfm3-d1", "lfm2-d1"]
 
-    static func detect(decisionType: String?, template: String?) throws -> DecisionFormat {
+    static func detect(decisionType: String?, template: String?) -> DecisionFormat {
         guard let decisionType else { return .chat }
         if d1Types.contains(decisionType) { return .lfmD1 }
-        if decisionType == "openjev" {
-            return template?.contains("Judge the image using the supplied context.") == true ? .jevVision : .chat
+        if decisionType == "openjev", template?.contains("Judge the image using the supplied context.") == true {
+            return .jevVision
         }
-        throw InferenceError.backendUnavailable(
-            "Decision models of the type '\(decisionType)' are not supported. Use an lfm3-d1 (LiquidAI d1) or openjev model."
-        )
+        return .chat
     }
 }
 
@@ -40,7 +38,7 @@ enum DecisionPrompt {
     /// The texts whose next-token score stands for each option. An option's score is the highest of its texts.
     static func labels(for question: DecisionQuestion, format: DecisionFormat) -> [[String]] {
         question.options.enumerated().map { index, option in
-            guard format == .lfmD1 else { return [letters[index]] }
+            guard format == .lfmD1 else { return format == .chat ? [letters[index], " " + letters[index]] : [letters[index]] }
             switch question.kind {
             case .choice: return [letters[index], " " + letters[index]]
             case .score: return [option.key]

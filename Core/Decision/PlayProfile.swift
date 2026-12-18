@@ -48,6 +48,13 @@ struct PlayProfile: Codable, Sendable, Equatable, Identifiable {
     var exploration = 0.05
     /// Train after every game over, when there is something new to learn from.
     var trainsAutomatically = false
+    /// Width in pixels of the screen picture the model reads. A narrower picture is fewer tokens: on the iPhone, 256 was as
+    /// accurate as 360 on the sample game and took 146 instead of 241 ms; below 192 the projector's minimum applies.
+    var imageWidth = 256
+    /// Choose with the small network learned from the colour grid alone, without asking the model: a few milliseconds a step.
+    var fastMode = false
+
+    static let imageWidths = [192, 256, 360]
 
     /// The action a person's input stands for, or nil when it matches none.
     func action(matching input: ObservedInput) -> Int? {
@@ -181,5 +188,27 @@ extension PlayProfile {
             id: UUID(), name: "新しいゲーム", address: "https://", situation: "This is a screenshot of a game.",
             question: "What should the player do next?", actions: PlayActionPreset.swipes.actions
         )
+    }
+}
+
+extension PlayProfile {
+    /// Settings added later are optional in saved profiles.
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        name = try container.decode(String.self, forKey: .name)
+        address = try container.decode(String.self, forKey: .address)
+        situation = try container.decode(String.self, forKey: .situation)
+        question = try container.decode(String.self, forKey: .question)
+        actions = try container.decode([PlayAction].self, forKey: .actions)
+        intervalMilliseconds = try container.decodeIfPresent(Int.self, forKey: .intervalMilliseconds) ?? 300
+        scoreScript = try container.decodeIfPresent(String.self, forKey: .scoreScript) ?? ""
+        overScript = try container.decodeIfPresent(String.self, forKey: .overScript) ?? ""
+        judgeOverWithModel = try container.decodeIfPresent(Bool.self, forKey: .judgeOverWithModel) ?? false
+        restart = try container.decodeIfPresent(PlayGesture.self, forKey: .restart)
+        exploration = try container.decodeIfPresent(Double.self, forKey: .exploration) ?? 0.05
+        trainsAutomatically = try container.decodeIfPresent(Bool.self, forKey: .trainsAutomatically) ?? false
+        imageWidth = try container.decodeIfPresent(Int.self, forKey: .imageWidth) ?? 256
+        fastMode = try container.decodeIfPresent(Bool.self, forKey: .fastMode) ?? false
     }
 }

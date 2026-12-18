@@ -12,7 +12,15 @@ extension LlamaRuntime {
 
     func decide(_ request: DecisionRequest) throws -> DecisionResult {
         let template = Self.metadata(model, "tokenizer.chat_template.systemone", capacity: 65_536)
-        let format = try DecisionFormat.detect(decisionType: decisionType, template: template)
+        let format = DecisionFormat.detect(decisionType: decisionType, template: template)
+        let architecture = Self.metadata(model, "general.architecture") ?? ""
+        if format == .chat, let decisionType, Self.metadata(model, "\(architecture).decision.block_count") != nil {
+            // d1-omni, clef, laya and similar models score options with a head of their own, not with next-token scores.
+            throw InferenceError.backendUnavailable(
+                "Decision models with a separate decision head ('\(decisionType)') are not supported yet. "
+                    + "Use an lfm3-d1 (LiquidAI d1) or openjev model, or any chat model that reads images."
+            )
+        }
         let media = request.images.map(\.data)
         // The evaluation below replaces whatever conversation the KV cache held.
         promptCache.reset()
@@ -21,13 +29,15 @@ extension LlamaRuntime {
         var result: DecisionResult
         if format == .chat {
             let formatted = formatPrompt(DecisionPrompt.chatMessages(request), enableThinking: false)
-            result = try readThroughCache(prompt: formatted.prompt, media: formatted.media, addSpecial: true)
+            result = readsWholePrompt
+                ? try readInOneBatch(prompt: formatted.prompt, media: formatted.media, addSpecial: true)
+                : try readThroughCache(prompt: formatted.prompt, media: formatted.media, addSpecial: true)
         } else {
             let prompt = DecisionPrompt.render(
                 request.question, state: request.state, images: media.count, format: format, mediaMarker: mediaMarker
             )
             result = readsWholePrompt
-                ? try readInOneBatch(prompt: prompt, media: media)
+                ? try readInOneBatch(prompt: prompt, media: media, addSpecial: false)
                 : try readThroughCache(prompt: prompt, media: media, addSpecial: false)
         }
 
@@ -58,8 +68,8 @@ extension LlamaRuntime {
     }
 
     /// For models that attend in both directions: text tokens and image embeddings go into a single batch.
-    private func readInOneBatch(prompt: String, media: [Data]) throws -> DecisionResult {
-        let chunks = try tokenize(prompt: prompt, media: media, addSpecial: false)
+    private func readInOneBatch(prompt: String, media: [Data], addSpecial: Bool) throws -> DecisionResult {
+        let chunks = try tokenize(prompt: prompt, media: media, addSpecial: addSpecial)
         defer { if let handle = chunks.handle { mtmd_input_chunks_free(handle) } }
         let needed = chunks.segments.reduce(0) { $0 + $1.tokenCount }
         guard needed < Int(batchSize) else { throw LlamaError.promptTooLong(needed, Int(batchSize)) }

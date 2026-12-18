@@ -28,12 +28,14 @@ final class DecisionTests: XCTestCase {
     }
 
     func testFormatIsDetectedFromMetadata() throws {
-        XCTAssertEqual(try DecisionFormat.detect(decisionType: nil, template: nil), .chat)
-        XCTAssertEqual(try DecisionFormat.detect(decisionType: "lfm3-d1", template: "Reply with the option code only."), .lfmD1)
+        XCTAssertEqual(DecisionFormat.detect(decisionType: nil, template: nil), .chat)
+        XCTAssertEqual(DecisionFormat.detect(decisionType: "lfm3-d1", template: "Reply with the option code only."), .lfmD1)
         XCTAssertEqual(
-            try DecisionFormat.detect(decisionType: "openjev", template: "Judge the image using the supplied context."), .jevVision
+            DecisionFormat.detect(decisionType: "openjev", template: "Judge the image using the supplied context."), .jevVision
         )
-        XCTAssertThrowsError(try DecisionFormat.detect(decisionType: "laya", template: nil))
+        // Decision types without a layout of their own are asked like any chat model, so every model can be tried.
+        XCTAssertEqual(DecisionFormat.detect(decisionType: "laya", template: nil), .chat)
+        XCTAssertEqual(DecisionPrompt.labels(for: .yesNo(id: "q", "?"), format: .chat), [["A", " A"], ["B", " B"]])
     }
 
     func testUntrainedNetworkKeepsTheModelsOrder() {
@@ -154,5 +156,23 @@ final class PolicySplitTests: XCTestCase {
         XCTAssertTrue(validation.allSatisfy(\.demonstration))
         XCTAssertEqual(training.filter(\.demonstration).count, 40)
         XCTAssertEqual(training.count, 240)
+    }
+}
+
+final class PlayProfileTests: XCTestCase {
+    func testProfilesSavedBeforeNewSettingsStillLoad() throws {
+        var old = try JSONSerialization.jsonObject(with: JSONEncoder().encode(PlayProfile.sample())) as? [String: Any] ?? [:]
+        old["imageWidth"] = nil
+        old["fastMode"] = nil
+        old["trainsAutomatically"] = nil
+        let decoded = try JSONDecoder().decode(PlayProfile.self, from: JSONSerialization.data(withJSONObject: old))
+        XCTAssertEqual(decoded.imageWidth, 256)
+        XCTAssertFalse(decoded.fastMode)
+        XCTAssertEqual(decoded.actions, PlayProfile.sample().actions)
+
+        var edited = decoded
+        edited.imageWidth = 192
+        edited.fastMode = true
+        XCTAssertEqual(try JSONDecoder().decode(PlayProfile.self, from: JSONEncoder().encode(edited)), edited)
     }
 }

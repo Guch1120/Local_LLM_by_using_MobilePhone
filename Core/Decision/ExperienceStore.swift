@@ -104,13 +104,14 @@ actor ExperienceStore {
 
     // MARK: Networks
 
-    func network(_ profile: UUID) -> PolicyNetwork? {
-        guard let data = try? Data(contentsOf: folder(profile).appendingPathComponent("network.plist")) else { return nil }
+    /// `name` tells the networks of a game apart: "network" reads the model's view, "grid" only the colour grid.
+    func network(_ profile: UUID, name: String = "network") -> PolicyNetwork? {
+        guard let data = try? Data(contentsOf: folder(profile).appendingPathComponent("\(name).plist")) else { return nil }
         return try? PropertyListDecoder().decode(PolicyNetwork.self, from: data)
     }
 
-    func saveNetwork(_ network: PolicyNetwork?, _ profile: UUID) throws {
-        let url = folder(profile).appendingPathComponent("network.plist")
+    func saveNetwork(_ network: PolicyNetwork?, _ profile: UUID, name: String = "network") throws {
+        let url = folder(profile).appendingPathComponent("\(name).plist")
         guard let network else { try? fileManager.removeItem(at: url); return }
         try fileManager.createDirectory(at: folder(profile), withIntermediateDirectories: true)
         let encoder = PropertyListEncoder()
