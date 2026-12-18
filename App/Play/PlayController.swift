@@ -232,7 +232,6 @@ extension PlayController {
             guard let usable = await usableModel() else { mode = .idle; return }
             model = usable
         }
-        let key = fast == nil ? featureKey(model: model.id, profile) : Self.gridNetworkName
         fastActive = fast != nil
         var game = GameTracker()
         // The gesture runs while the next screen is read; a new one waits for the last to end.
@@ -245,6 +244,7 @@ extension PlayController {
             try? await Task.sleep(for: .seconds(2))
         }
         let (engine, label) = await prepareNeuralEngine(profile, model: model.id, fast: fast != nil)
+        let key = fast == nil ? featureKey(model: model.id, engine: engine, profile) : Self.gridNetworkName
         playing: while !Task.isCancelled, mode == .playing {
             let started = Date()
             game.lap("pause", at: started)
@@ -366,6 +366,26 @@ extension PlayController {
         init(_ model: String, _ engine: String?, _ fast: PolicyNetwork?, _ network: PolicyNetwork?) {
             (self.model, self.engine, self.fast, self.network) = (model, engine, fast, network)
         }
+    }
+
+    /// The profile's Neural Engine model when it is loaded, so decisions run on it; nil otherwise.
+    private func neuralEngineInUse(_ profile: PlayProfile) -> String? {
+        #if arch(arm64)
+        let name = profile.neuralEngineModel
+        return !name.isEmpty && NeuralEngineLanguageModel.shared.loadedName == name ? name : nil
+        #else
+        return nil
+        #endif
+    }
+
+    /// Loads the profile's Neural Engine model before the saved screens are read again, so the features match play.
+    private func neuralEngineForTraining(_ profile: PlayProfile) async -> String? {
+        #if arch(arm64)
+        if !profile.neuralEngineModel.isEmpty {
+            try? await NeuralEngineLanguageModel.shared.prepare(profile.neuralEngineModel)
+        }
+        #endif
+        return neuralEngineInUse(profile)
     }
 
     /// Loads the profile's Core ML model on the Neural Engine and shows what plays. Returns the model's folder name
@@ -621,8 +641,9 @@ extension PlayController {
         let weights = PlayReturns.weights(for: records)
         var messages: [String] = []
         if let model {
-            let key = featureKey(model: model.id, profile)
-            guard await readMissing(&records, key: key, model: model.id, profile) else { return }
+            let engine = await neuralEngineForTraining(profile)
+            let key = featureKey(model: model.id, engine: engine, profile)
+            guard await readMissing(&records, key: key, model: (model.id, engine), profile) else { return }
             var samples: [PolicySample] = []
             for (index, record) in records.enumerated() where weights[index] != 0 && record.featureKey == key {
                 guard let action = profile.actions.firstIndex(where: { $0.id == record.action }),
@@ -684,7 +705,9 @@ extension PlayController {
     }
 
     /// Lets the model read the saved screens it has not read; false when it stops answering or training is stopped.
-    private func readMissing(_ records: inout [PlayRecord], key: String, model: String, _ profile: PlayProfile) async -> Bool {
+    private func readMissing(
+        _ records: inout [PlayRecord], key: String, model: (id: String, engine: String?), _ profile: PlayProfile
+    ) async -> Bool {
         let missing = records.indices.filter { records[$0].featureKey != key }
         for (done, index) in missing.enumerated() {
             guard !Task.isCancelled else { return false }
@@ -693,10 +716,11 @@ extension PlayController {
             guard let jpeg = await store.image(records[index].id, profile.id), let grid = PixelGrid.values(jpeg: jpeg)?.values else {
                 continue
             }
-            let request = DecisionRequest(
-                id: UUID().uuidString, model: model, state: profile.situation,
+            var request = DecisionRequest(
+                id: UUID().uuidString, model: model.id, state: profile.situation,
                 images: [ImageInput(data: jpeg, mimeType: "image/jpeg")], question: question(profile), wantsFeatures: true
             )
+            request.neuralEngineModel = model.engine
             guard let result = await decideWhenFree(request) else {
                 status = "モデルが応答しないため、学習を中止しました。"
                 return false
@@ -774,7 +798,8 @@ extension PlayController {
             return
         }
         networkActive = profile.usesLearning
-            && network.featureKey == featureKey(model: model.id, profile) && network.actions == profile.actionIDs
+            && network.featureKey == featureKey(model: model.id, engine: neuralEngineInUse(profile), profile)
+            && network.actions == profile.actionIDs
     }
 
     private func question(_ profile: PlayProfile) -> DecisionQuestion {
@@ -784,8 +809,10 @@ extension PlayController {
         )
     }
 
-    /// What the saved features depend on: the model, what it was asked, and the picture format.
-    private func featureKey(model: String, _ profile: PlayProfile) -> String {
+    /// What the saved features depend on: the model and what runs it (llama.cpp, or a Core ML model on the Neural Engine,
+    /// whose scores differ a little), what it was asked, and the picture format.
+    private func featureKey(model: String, engine: String?, _ profile: PlayProfile) -> String {
+        let model = engine.map { "\(model)+\($0)" } ?? model
         let text = [model, profile.situation, profile.question]
             + profile.actions.map { "\($0.id)=\($0.description)" } + ["grid\(PixelGrid.columns)x\(PixelGrid.rows)", "v1"]
         var hash: UInt64 = 0xcbf29ce484222325
@@ -835,10 +862,12 @@ extension PlayController {
             return
         }
         let started = Date()
-        let request = DecisionRequest(
+        let engine = neuralEngineInUse(profile)
+        var request = DecisionRequest(
             id: UUID().uuidString, model: model.id, state: profile.situation,
             images: [ImageInput(data: shot.jpeg, mimeType: "image/jpeg")], question: question(profile), wantsFeatures: true
         )
+        request.neuralEngineModel = engine
         let result: DecisionResult
         do {
             guard let answer = try await appState?.decideOnDevice(request) else { return }
@@ -851,7 +880,7 @@ extension PlayController {
             return
         }
         guard !Task.isCancelled, result.scores.count == profile.actions.count else { return }
-        let key = featureKey(model: model.id, profile)
+        let key = featureKey(model: model.id, engine: engine, profile)
         let corrector = network.flatMap { $0.featureKey == key && $0.actions == profile.actionIDs ? $0 : nil }
         let scores = corrector?.scores(features: result.features + grid, prior: result.scores.map(Float.init)) ?? result.scores
         let probabilities = DecisionResult.softmax(scores)
