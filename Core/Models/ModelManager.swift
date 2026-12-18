@@ -200,7 +200,8 @@ actor ModelManager {
         return model
     }
 
-    /// Attaches a projector to the model `targetID`, or to the most recently imported GGUF model.
+    /// Attaches a projector to the model `targetID`; otherwise to the model whose name it shares the most with, when one
+    /// clearly does (several models copied in at once), else to the most recently imported GGUF model.
     private func importProjector(from sourceURL: URL, moveSource: Bool, targetID: String?) throws -> InstalledModel {
         let candidates = installedModels.indices.filter { installedModels[$0].backend == "llama.cpp" }
         let index: Int
@@ -209,6 +210,8 @@ actor ModelManager {
                 throw ModelImportError.projectorTargetMissing
             }
             index = match
+        } else if let named = Self.projectorMatch(sourceURL.lastPathComponent, models: candidates.map { installedModels[$0].id }) {
+            index = candidates[named]
         } else {
             guard let latest = candidates.max(by: { installedModels[$0].importedAt < installedModels[$1].importedAt })
             else { throw ModelImportError.projectorWithoutModel }
@@ -285,5 +288,20 @@ actor ModelManager {
             return true
         }) {}
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+extension ModelManager {
+    /// The index of the model whose id starts with the longest part of the projector's name (without "mmproj"), when
+    /// that part is at least 4 characters and no other model shares as much: `OneJev1.6-0.8B.mmproj-Q8_0.gguf` goes to
+    /// `onejev1.6-0.8b.q4_k_m` rather than `onejev1.6-4b.q4_k_m`.
+    static func projectorMatch(_ fileName: String, models: [String]) -> Int? {
+        var stem = (fileName.lowercased() as NSString).deletingPathExtension
+        for piece in ["mmproj-", "-mmproj", ".mmproj", "mmproj"] {
+            stem = stem.replacingOccurrences(of: piece, with: "")
+        }
+        let shared = models.map { id in zip(stem, id.lowercased()).prefix { $0 == $1 }.count }
+        guard let best = shared.max(), best >= 4, shared.filter({ $0 == best }).count == 1 else { return nil }
+        return shared.firstIndex(of: best)
     }
 }

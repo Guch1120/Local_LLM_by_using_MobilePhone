@@ -116,4 +116,13 @@ final class HuggingFaceTests: XCTestCase {
         }
         XCTAssertTrue(downloader.downloads.isEmpty)
     }
+
+    func testProjectorGoesToTheModelItIsNamedAfter() {
+        let models = ["onejev1.6-4b.q4_k_m", "onejev1.6-0.8b.q4_k_m", "d1-2b-q4_k_m"]
+        XCTAssertEqual(ModelManager.projectorMatch("OneJev1.6-0.8B.mmproj-Q8_0.gguf", models: models), 1)
+        XCTAssertEqual(ModelManager.projectorMatch("OneJev1.6-4B.mmproj-Q8_0.gguf", models: models), 0)
+        XCTAssertEqual(ModelManager.projectorMatch("mmproj-d1-2B-Q8_0.gguf", models: models), 2)
+        // A generic name leaves the choice to the import order.
+        XCTAssertNil(ModelManager.projectorMatch("mmproj-model-f16.gguf", models: models))
+    }
 }
