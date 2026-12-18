@@ -5,6 +5,7 @@ import SwiftUI
 /// Measures a decision model converted to Core ML on the Neural Engine, the GPU and both, against llama.cpp's own
 /// logits for the same inputs. The model folders are copied into Application Support/CoreML from the PC.
 struct NeuralEngineView: View {
+    @EnvironmentObject private var appState: AppState
     @State private var folders: [URL] = []
     @State private var reports: [NeuralEngineReport] = []
     @State private var running: String?
@@ -22,7 +23,10 @@ struct NeuralEngineView: View {
                 }
                 if let running { Label(running, systemImage: "hourglass") }
             } footer: {
-                Text("同じ入力で、llama.cpp（GPU）が出したスコアとの差と、答え（A/B/C）が一致した数も調べます。初回は端末上でのコンパイルに時間がかかります。")
+                Text(
+                    "同じ入力で、llama.cpp（GPU）が出したスコアとの差と、答え（A/B/C）が一致した数も調べます。"
+                        + "メモリを空けるため、読み込み中の llama.cpp のモデルは外します。初回は端末上でのコンパイルに時間がかかります。"
+                )
             }
             ForEach(reports) { report in
                 Section(report.units) {
@@ -50,6 +54,9 @@ struct NeuralEngineView: View {
 
     private func measure(_ folder: URL) async {
         reports = []
+        // A 2B model on the Neural Engine and llama.cpp's copy do not fit together under the app's memory limit.
+        running = "llama.cpp のモデルを外しています…"
+        await appState.unloadModel()
         for choice in NeuralEngineReport.choices {
             running = "\(choice.0) で計測中…"
             let report = await Task.detached(priority: .userInitiated) {

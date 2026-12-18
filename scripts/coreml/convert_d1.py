@@ -2,10 +2,11 @@
 
 Usage (Linux works; coremltools converts without a Mac):
     python -m venv --system-site-packages venv && venv/bin/pip install coremltools==9.0 gguf
-    venv/bin/python -E scripts/coreml/convert_d1.py d1-2B-Q4_K_M.gguf 192 out/d1-2B-192
+    venv/bin/python -E scripts/coreml/convert_d1.py d1-2B-Q4_K_M.gguf 192 out/d1-2B-192 [BITS]
 
 LENGTH is the number of positions the chunks take; it must be at least the prompt length in tokens
-(183 for the Play tab at 256 px). Weights are stored as 8-bit integers.
+(183 for the Play tab at 256 px). BITS 8 (default) stores weights as 8-bit integers (iOS 17); BITS 4 stores them
+as 4-bit palettes per group of 16 output channels (iOS 18), half the size.
 The output folder goes to Application Support/CoreML/<name> on the iPhone (scripts/coreml/push_coreml.py).
 """
 import os
@@ -32,7 +33,7 @@ def rows_of(path):
     return [vocab.index(chr(c)) for c in range(65, 91)] + [i * len(vocab) // 1024 for i in range(1024)]
 
 
-def main(path, length, out):
+def main(path, length, out, bits=8):
     os.makedirs(out, exist_ok=True)
     meta, tensors = load(path)
     d1 = D1(meta, tensors).eval()
@@ -64,9 +65,11 @@ def main(path, length, out):
             traced = torch.jit.trace(chunk.eval(), example)
         output = ct.TensorType(name="logits" if last == CUT[-1] else "hiddenOut", dtype=np.float16)
         model = ct.convert(traced, inputs=inputs, outputs=[output], convert_to="mlprogram",
-                           compute_precision=ct.precision.FLOAT16, minimum_deployment_target=ct.target.iOS17)
-        config = cto.OpLinearQuantizerConfig(mode="linear_symmetric", weight_threshold=4096)
-        model = cto.linear_quantize_weights(model, cto.OptimizationConfig(global_config=config))
+                           compute_precision=ct.precision.FLOAT16, minimum_deployment_target=ct.target.iOS17 if bits == 8 else ct.target.iOS18)
+        config = cto.OpLinearQuantizerConfig(mode="linear_symmetric", weight_threshold=4096) if bits == 8 else \
+            cto.OpPalettizerConfig(nbits=4, granularity="per_grouped_channel", group_size=16, weight_threshold=4096)
+        compress = cto.linear_quantize_weights if bits == 8 else cto.palettize_weights
+        model = compress(model, cto.OptimizationConfig(global_config=config))
         model.user_defined_metadata.update(
             {"chunk": str(index), "chunks": str(len(CUT) - 1), "length": str(length), "layers": f"{first}-{last}"})
         if last == CUT[-1]:
@@ -77,4 +80,4 @@ def main(path, length, out):
 
 if __name__ == "__main__":
     torch.set_num_threads(min(8, os.cpu_count() or 1))
-    main(sys.argv[1], int(sys.argv[2]), sys.argv[3])
+    main(sys.argv[1], int(sys.argv[2]), sys.argv[3], int(sys.argv[4]) if len(sys.argv) > 4 else 8)
