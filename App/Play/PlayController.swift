@@ -368,6 +368,28 @@ extension PlayController {
         }
     }
 
+    /// The profile's observations of one screen: for each yes-or-no question, the model's yes score minus its no score.
+    /// Asked as a choice between "yes" and "no", so the answer is a letter, which the Neural Engine models also read.
+    private func observe(_ profile: PlayProfile, jpeg: Data, model: String, engine: String?) async throws -> [Float] {
+        var margins: [Float] = []
+        for text in profile.observations {
+            var request = DecisionRequest(
+                id: UUID().uuidString, model: model, state: profile.situation,
+                images: [ImageInput(data: jpeg, mimeType: "image/jpeg")],
+                question: DecisionQuestion(id: "observation", kind: .choice, instructions: text, options: [
+                    .init(key: "yes"), .init(key: "no")
+                ]),
+                wantsFeatures: false
+            )
+            request.neuralEngineModel = engine
+            guard let result = try await appState?.decideOnDevice(request), result.scores.count == 2 else {
+                throw InferenceError.backendUnavailable("The model did not answer an observation.")
+            }
+            margins.append(Float(result.scores[0] - result.scores[1]))
+        }
+        return margins
+    }
+
     /// The profile's Neural Engine model when it is loaded, so decisions run on it; nil otherwise.
     private func neuralEngineInUse(_ profile: PlayProfile) -> String? {
         #if arch(arm64)
@@ -422,9 +444,10 @@ extension PlayController {
             images: [ImageInput(data: jpeg, mimeType: "image/jpeg")], question: question(profile), wantsFeatures: true
         )
         request.neuralEngineModel = choice.engine
-        let result: DecisionResult
+        let result: DecisionResult, seen: [Float]
         do {
             result = try await appState?.decideOnDevice(request) ?? DecisionResult(scores: [])
+            seen = try await observe(profile, jpeg: jpeg, model: model, engine: choice.engine)
         } catch InferenceError.requestInProgress {
             return .busy
         } catch {
@@ -433,7 +456,7 @@ extension PlayController {
         }
         guard result.scores.count == profile.actions.count else { return .failed }
         (lastEncodeMilliseconds, lastDecodeMilliseconds) = (result.encodeMilliseconds, result.decodeMilliseconds)
-        let prior = result.scores.map(Float.init), features = result.features + grid
+        let prior = result.scores.map(Float.init), features = result.features + seen + grid
         return .chosen(prior: prior, features: features, scores: network?.scores(features: features, prior: prior) ?? result.scores)
     }
 
@@ -721,13 +744,14 @@ extension PlayController {
                 images: [ImageInput(data: jpeg, mimeType: "image/jpeg")], question: question(profile), wantsFeatures: true
             )
             request.neuralEngineModel = model.engine
-            guard let result = await decideWhenFree(request) else {
+            guard let result = await decideWhenFree(request),
+                  let seen = try? await observe(profile, jpeg: jpeg, model: model.id, engine: model.engine) else {
                 status = "モデルが応答しないため、学習を中止しました。"
                 return false
             }
             records[index].featureKey = key
             records[index].prior = result.scores.map(Float.init)
-            try? await store.update(records[index], features: result.features + grid, in: profile.id)
+            try? await store.update(records[index], features: result.features + seen + grid, in: profile.id)
         }
         try? await store.save(profile.id)
         return true
@@ -814,7 +838,7 @@ extension PlayController {
     private func featureKey(model: String, engine: String?, _ profile: PlayProfile) -> String {
         let model = engine.map { "\(model)+\($0)" } ?? model
         let text = [model, profile.situation, profile.question]
-            + profile.actions.map { "\($0.id)=\($0.description)" } + ["grid\(PixelGrid.columns)x\(PixelGrid.rows)", "v1"]
+            + profile.actions.map { "\($0.id)=\($0.description)" } + profile.observations.map { "seen=" + $0 } + ["grid\(PixelGrid.columns)x\(PixelGrid.rows)", "v1"]
         var hash: UInt64 = 0xcbf29ce484222325
         for byte in text.joined(separator: "\u{1F}").utf8 {
             hash = (hash ^ UInt64(byte)) &* 0x100000001b3
@@ -868,10 +892,11 @@ extension PlayController {
             images: [ImageInput(data: shot.jpeg, mimeType: "image/jpeg")], question: question(profile), wantsFeatures: true
         )
         request.neuralEngineModel = engine
-        let result: DecisionResult
+        let result: DecisionResult, seen: [Float]
         do {
             guard let answer = try await appState?.decideOnDevice(request) else { return }
             result = answer
+            seen = try await observe(profile, jpeg: shot.jpeg, model: model.id, engine: engine)
         } catch InferenceError.requestInProgress {
             status = "ほかの処理がモデルを使っています。少し待ってからもう一度試してください。"
             return
@@ -882,7 +907,8 @@ extension PlayController {
         guard !Task.isCancelled, result.scores.count == profile.actions.count else { return }
         let key = featureKey(model: model.id, engine: engine, profile)
         let corrector = network.flatMap { $0.featureKey == key && $0.actions == profile.actionIDs ? $0 : nil }
-        let scores = corrector?.scores(features: result.features + grid, prior: result.scores.map(Float.init)) ?? result.scores
+        let features = result.features + seen + grid
+        let scores = corrector?.scores(features: features, prior: result.scores.map(Float.init)) ?? result.scores
         let probabilities = DecisionResult.softmax(scores)
         let chosen = probabilities.indices.max { probabilities[$0] < probabilities[$1] } ?? 0
         choices = profile.actions.indices.map {

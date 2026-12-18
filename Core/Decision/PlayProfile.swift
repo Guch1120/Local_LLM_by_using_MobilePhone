@@ -63,6 +63,10 @@ struct PlayProfile: Codable, Sendable, Equatable, Identifiable {
     /// Folder name of a Core ML model in Application Support/CoreML that runs the language model on the Neural Engine
     /// (LiquidAI d1, scripts/coreml). Empty: llama.cpp on the GPU.
     var neuralEngineModel = ""
+    /// Yes-or-no questions about the screen, asked with every decision. How much more the model answers yes than no
+    /// becomes part of what the learned correction sees: decision models judge plain questions like "is a car ahead in
+    /// the hamster's lane" well even when they cannot weigh them into a choice.
+    var observations: [String] = []
 
     static let imageWidths = [192, 256, 360]
 
@@ -236,5 +240,6 @@ extension PlayProfile {
         fastMode = try container.decodeIfPresent(Bool.self, forKey: .fastMode) ?? false
         usesLearning = try container.decodeIfPresent(Bool.self, forKey: .usesLearning) ?? true
         neuralEngineModel = try container.decodeIfPresent(String.self, forKey: .neuralEngineModel) ?? ""
+        observations = try container.decodeIfPresent([String].self, forKey: .observations) ?? []
     }
 }

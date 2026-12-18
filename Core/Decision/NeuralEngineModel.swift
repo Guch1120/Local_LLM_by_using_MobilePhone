@@ -194,6 +194,14 @@ final class NeuralEngineLanguageModel: @unchecked Sendable {
 
     private let lock = NSLock()
     private var loaded: Loaded?
+    private var lastImage: EncodedImage?
+
+    private struct EncodedImage {
+        var name: String
+        var jpeg: Data
+        var rows: [Float]
+        var tokens: Int
+    }
 
     var loadedName: String? { lock.withLock { loaded?.name } }
 
@@ -239,6 +247,8 @@ final class NeuralEngineLanguageModel: @unchecked Sendable {
     /// The image embeddings (`tokens` rows of `width` values) of a JPEG screen from the converted image encoder,
     /// stretched to its size; nil when the loaded model has no image encoder.
     func imageEmbeddings(name: String, jpeg: Data) throws -> (rows: [Float], tokens: Int)? {
+        // The observations ask about the same screen as the decision; it is encoded once.
+        if let last = lock.withLock({ lastImage }), last.name == name, last.jpeg == jpeg { return (last.rows, last.tokens) }
         guard let model = lock.withLock({ loaded }), model.name == name, let vision = model.vision,
               let source = CGImageSourceCreateWithData(jpeg as CFData, nil),
               let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
@@ -279,11 +289,12 @@ final class NeuralEngineLanguageModel: @unchecked Sendable {
                 }
             }
         }
+        lock.withLock { lastImage = EncodedImage(name: name, jpeg: jpeg, rows: rows, tokens: tokens) }
         return (rows, tokens)
     }
 
     func unload() {
-        lock.withLock { loaded = nil }
+        lock.withLock { (loaded, lastImage) = (nil, nil) }
     }
 
     /// The logit of each requested token, and the evenly spaced logits kept as features; nil when `name` is not
