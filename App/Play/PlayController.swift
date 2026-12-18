@@ -282,7 +282,7 @@ extension PlayController {
                 ? network.flatMap { $0.featureKey == key && $0.actions == profile.actionIDs ? $0 : nil } : nil
             networkActive = actionNetwork != nil
             let prior: [Float], features: [Float], scores: [Double]
-            switch await decide(profile, jpeg: shot.jpeg, grid: grid, Choice(model.id, engine, currentFast, actionNetwork)) {
+            switch await decide(profile, jpeg: shot.jpeg, grid: grid, Decider(model.id, engine, currentFast, actionNetwork)) {
             case let .chosen(chosenPrior, chosenFeatures, chosenScores):
                 (prior, features, scores) = (chosenPrior, chosenFeatures, chosenScores)
             case .busy:
@@ -357,7 +357,7 @@ extension PlayController {
     /// Scores the actions for one screen: with the fast mode's network alone, or with the model and the learned correction.
     /// What makes a decision: the model (and the Neural Engine model that runs its language model, if any), or the fast
     /// network; and the network that corrects the model.
-    private struct Choice {
+    private struct Decider {
         var model: String
         var engine: String?
         var fast: PolicyNetwork?
@@ -390,7 +390,7 @@ extension PlayController {
         return (engine, label)
     }
 
-    private func decide(_ profile: PlayProfile, jpeg: Data, grid: [Float], _ choice: Choice) async -> Decision {
+    private func decide(_ profile: PlayProfile, jpeg: Data, grid: [Float], _ choice: Decider) async -> Decision {
         (lastEncodeMilliseconds, lastDecodeMilliseconds) = (0, 0)
         let (model, fast, network) = (choice.model, choice.fast, choice.network)
         if let fast {
