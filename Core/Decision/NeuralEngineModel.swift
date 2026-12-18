@@ -1,6 +1,8 @@
 #if canImport(CoreML) && arch(arm64)
+import CoreGraphics
 import CoreML
 import Foundation
+import ImageIO
 
 /// LiquidAI d1-2B converted to Core ML (`scripts/coreml/convert_d1.py`), so its language model can run on the Neural
 /// Engine instead of the GPU. The model is cut into chunks of layers; each chunk is one `.mlpackage` in a folder under
@@ -28,7 +30,14 @@ enum NeuralEngineModel {
 
     static func chunkURLs(in folder: URL) -> [URL] {
         let items = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
-        return items.filter { $0.pathExtension == "mlpackage" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+        return items.filter { $0.pathExtension == "mlpackage" && !$0.lastPathComponent.hasPrefix("vision") }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+    }
+
+    /// The image encoder converted for one picture size (`vision-HEIGHTxWIDTH.mlpackage`), if the folder has one.
+    static func visionURL(in folder: URL) -> URL? {
+        let items = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+        return items.first { $0.pathExtension == "mlpackage" && $0.lastPathComponent.hasPrefix("vision") }
     }
 
     /// The compiled chunk, compiled on the device the first time and kept next to the package.
@@ -101,7 +110,10 @@ enum NeuralEngineModel {
 
     static func logits(_ state: [String: MLFeatureValue]) -> [Float] {
         guard let logits = state["logits"]?.multiArrayValue else { return [] }
-        return (0..<logits.count).map { logits[$0].floatValue }
+        let stride = logits.strides[1].intValue
+        return logits.withUnsafeBufferPointer(ofType: Float16.self) { pointer in
+            (0..<logits.shape[1].intValue).map { Float(pointer[$0 * stride]) }
+        }
     }
 
     private static func array(_ shape: [Int]) throws -> MLMultiArray {
@@ -170,6 +182,14 @@ final class NeuralEngineLanguageModel: @unchecked Sendable {
         var length: Int
         var rows: [Int32: Int]
         var featureRows: Range<Int>
+        var vision: Vision?
+    }
+
+    private struct Vision {
+        var model: MLModel
+        var height: Int
+        var width: Int
+        var tokens: Int
     }
 
     private let lock = NSLock()
@@ -186,21 +206,80 @@ final class NeuralEngineLanguageModel: @unchecked Sendable {
         configuration.computeUnits = .cpuAndNeuralEngine
         var chunks: [MLModel] = []
         for package in NeuralEngineModel.chunkURLs(in: folder) {
-            chunks.append(try MLModel(contentsOf: try await NeuralEngineModel.compiled(package), configuration: configuration))
+            let compiled = try await NeuralEngineModel.compiled(package)
+            chunks.append(try MLModel(contentsOf: compiled, configuration: configuration))
         }
         guard let first = chunks.first, let last = chunks.last,
-              let length = Int(NeuralEngineModel.metadata(first)["length"] ?? "") else { throw CocoaError(.fileNoSuchFile) }
+              let length = Int(NeuralEngineModel.metadata(first)["length"] ?? "") else {
+            throw CocoaError(.fileNoSuchFile)
+        }
         let ids = (NeuralEngineModel.metadata(last)["rows"] ?? "").split(separator: ",").compactMap { Int32($0) }
         let featureCount = 1024
         guard ids.count >= featureCount else { throw CocoaError(.fileReadCorruptFile) }
         var rows: [Int32: Int] = [:]
         for (index, id) in ids.enumerated().reversed() { rows[id] = index }
+        var vision: Vision?
+        if let package = NeuralEngineModel.visionURL(in: folder) {
+            let compiled = try await NeuralEngineModel.compiled(package)
+            let model = try MLModel(contentsOf: compiled, configuration: configuration)
+            let metadata = NeuralEngineModel.metadata(model)
+            if let height = Int(metadata["height"] ?? ""), let width = Int(metadata["width"] ?? ""),
+               let tokens = Int(metadata["tokens"] ?? "") {
+                vision = Vision(model: model, height: height, width: width, tokens: tokens)
+            }
+        }
         lock.withLock {
             loaded = Loaded(
                 name: name, chunks: chunks, length: length, rows: rows,
-                featureRows: (ids.count - featureCount)..<ids.count
+                featureRows: (ids.count - featureCount)..<ids.count, vision: vision
             )
         }
+    }
+
+    /// The image embeddings (`tokens` rows of `width` values) of a JPEG screen from the converted image encoder,
+    /// stretched to its size; nil when the loaded model has no image encoder.
+    func imageEmbeddings(name: String, jpeg: Data) throws -> (rows: [Float], tokens: Int)? {
+        guard let model = lock.withLock({ loaded }), model.name == name, let vision = model.vision,
+              let source = CGImageSourceCreateWithData(jpeg as CFData, nil),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
+        let (height, width) = (vision.height, vision.width)
+        var rgba = [UInt8](repeating: 0, count: height * width * 4)
+        let drawn: Bool = rgba.withUnsafeMutableBytes { buffer in
+            guard let context = CGContext(
+                data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+            ) else { return false }
+            context.interpolationQuality = .high
+            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        guard drawn else { return nil }
+        let shape = [1, 3, height, width].map { NSNumber(value: $0) }
+        let pixels = try MLMultiArray(shape: shape, dataType: .float16)
+        pixels.withUnsafeMutableBufferPointer(ofType: Float16.self) { pointer, _ in
+            let plane = height * width
+            for index in 0..<plane {
+                for channel in 0..<3 {
+                    pointer[channel * plane + index] = Float16(Float(rgba[index * 4 + channel]) / 127.5 - 1)
+                }
+            }
+        }
+        let output = try vision.model.prediction(from: MLDictionaryFeatureProvider(
+            dictionary: ["pixels": MLFeatureValue(multiArray: pixels)]
+        ))
+        guard let embeddings = output.featureValue(for: "embeddings")?.multiArrayValue else { return nil }
+        let (tokens, size) = (vision.tokens, NeuralEngineModel.width)
+        var rows = [Float](repeating: 0, count: tokens * size)
+        // Core ML may pad the rows of an output, so the strides say where each value is.
+        let strides = embeddings.strides.map(\.intValue)
+        embeddings.withUnsafeBufferPointer(ofType: Float16.self) { pointer in
+            for channel in 0..<size {
+                for token in 0..<tokens {
+                    rows[token * size + channel] = Float(pointer[channel * strides[1] + token * strides[3]])
+                }
+            }
+        }
+        return (rows, tokens)
     }
 
     func unload() {
@@ -212,11 +291,14 @@ final class NeuralEngineLanguageModel: @unchecked Sendable {
     func logits(
         name: String, sequence: [Int32], image: [Float], tokens: [Int32]
     ) throws -> (values: [Float?], features: [Float])? {
-        guard let model = lock.withLock({ loaded }), model.name == name, sequence.count <= model.length else { return nil }
+        guard let model = lock.withLock({ loaded }), model.name == name, sequence.count <= model.length else {
+            return nil
+        }
         let inputs = try NeuralEngineModel.inputs(sequence: sequence, image: image, length: model.length)
         var state = inputs.first
         for (index, chunk) in model.chunks.enumerated() {
-            state = try NeuralEngineModel.run(chunk, state: state, inputs: inputs, isLast: index == model.chunks.count - 1)
+            let isLast = index == model.chunks.count - 1
+            state = try NeuralEngineModel.run(chunk, state: state, inputs: inputs, isLast: isLast)
         }
         let logits = NeuralEngineModel.logits(state)
         guard logits.count >= model.featureRows.upperBound else { return nil }

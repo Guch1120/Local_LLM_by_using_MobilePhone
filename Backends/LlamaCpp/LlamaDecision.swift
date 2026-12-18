@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 import llama
 
 /// Typed decisions: one forward pass over the state, the images and the question, then the scores of the answer
@@ -115,9 +116,9 @@ extension LlamaRuntime {
         )
     }
 
-    /// The same decision with the language model on the Neural Engine (Core ML): llama.cpp still tokenizes the prompt
-    /// and encodes the image. nil when the request does not ask for it, that model is not loaded, or the prompt does not
-    /// fit it (LiquidAI d1 only).
+    /// The same decision with the language model on the Neural Engine (Core ML). llama.cpp tokenizes the prompt; the
+    /// image goes through the converted image encoder when the model folder has one, otherwise through llama.cpp. nil
+    /// when the request does not ask for it, that model is not loaded, or the prompt does not fit it (LiquidAI d1 only).
     private func decideOnNeuralEngine(
         _ request: DecisionRequest, format: DecisionFormat, media: [Data]
     ) throws -> DecisionResult? {
@@ -127,7 +128,15 @@ extension LlamaRuntime {
             request.question, state: request.state, images: media.count, format: format, mediaMarker: mediaMarker
         )
         let encodeStart = Date()
-        let (sequence, image) = try neuralEngineInputs(prompt: prompt, media: media)
+        var sequence: [Int32], image: [Float]
+        let engine = NeuralEngineLanguageModel.shared
+        if media.count == 1, let encoded = try engine.imageEmbeddings(name: name, jpeg: media[0]),
+           let tokens = try neuralEngineSequence(prompt: prompt, media: media),
+           tokens.filter({ $0 < 0 }).count == encoded.tokens {
+            (sequence, image) = (tokens, encoded.rows)
+        } else {
+            (sequence, image) = try neuralEngineInputs(prompt: prompt, media: media)
+        }
         let encode = Date().timeIntervalSince(encodeStart) * 1000
         let labels = DecisionPrompt.labels(for: request.question, format: format).map { $0.compactMap(singleToken) }
         let start = Date()
@@ -151,6 +160,29 @@ extension LlamaRuntime {
         #else
         return nil
         #endif
+    }
+
+    /// The token ids of a prompt with its picture (-1 at the image rows), without encoding the picture. They depend
+    /// only on the prompt and the picture's size, so they are kept for the next screen of the same size.
+    private func neuralEngineSequence(prompt: String, media: [Data]) throws -> [Int32]? {
+        guard let source = CGImageSourceCreateWithData(media[0] as CFData, nil),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int else { return nil }
+        let key = "\(width)x\(height)\n\(prompt)"
+        if let known = neuralEngineSequences[key] { return known }
+        let chunks = try tokenize(prompt: prompt, media: media, addSpecial: false)
+        defer { if let handle = chunks.handle { mtmd_input_chunks_free(handle) } }
+        var sequence: [Int32] = []
+        for segment in chunks.segments {
+            switch segment {
+            case let .text(tokens): sequence += tokens
+            case let .media(_, tokens, _): sequence += [Int32](repeating: -1, count: tokens)
+            }
+        }
+        if neuralEngineSequences.count >= 16 { neuralEngineSequences.removeAll() }
+        neuralEngineSequences[key] = sequence
+        return sequence
     }
 
     /// A token id per position (-1 for image rows) and the image rows, as the Core ML chunks take them.

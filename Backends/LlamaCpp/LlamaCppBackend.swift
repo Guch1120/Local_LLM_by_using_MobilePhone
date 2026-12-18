@@ -227,6 +227,8 @@ final class LlamaRuntime: @unchecked Sendable {
     /// What the KV cache holds, so a request that continues the previous conversation only evaluates
     /// what is new. `LLAMA_PROMPT_CACHE=0` or the launch argument `-llamaPromptCache 0` turns it off (to measure what it saves).
     var promptCache = PromptCache()
+    /// Token ids of decision prompts by picture size and prompt, for the Neural Engine path (see neuralEngineSequence).
+    var neuralEngineSequences: [String: [Int32]] = [:]
     private let promptCacheEnabled = ProcessInfo.processInfo.environment["LLAMA_PROMPT_CACHE"] != "0"
         && UserDefaults.standard.string(forKey: "llamaPromptCache") != "0"
     private let chatTemplate: String?
