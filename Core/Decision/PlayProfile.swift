@@ -67,6 +67,9 @@ struct PlayProfile: Codable, Sendable, Equatable, Identifiable {
     /// judge plain questions like "is a car ahead in the hamster's lane" well even when they cannot weigh them into a
     /// choice; told what they found, as sentences in the situation, they choose much better.
     var observations: [String] = []
+    /// Adds the previous move to the situation ("The last move was: ..."), so that a move already under way on the
+    /// screen is not undone by the next decision.
+    var tellsLastMove = false
 
     static let imageWidths = [192, 256, 360]
 
@@ -241,6 +244,7 @@ extension PlayProfile {
         usesLearning = try container.decodeIfPresent(Bool.self, forKey: .usesLearning) ?? true
         neuralEngineModel = try container.decodeIfPresent(String.self, forKey: .neuralEngineModel) ?? ""
         observations = try container.decodeIfPresent([String].self, forKey: .observations) ?? []
+        tellsLastMove = try container.decodeIfPresent(Bool.self, forKey: .tellsLastMove) ?? false
     }
 }
 

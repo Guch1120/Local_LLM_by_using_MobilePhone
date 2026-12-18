@@ -380,7 +380,7 @@ extension PlayController {
     /// situation. An observation is a choice between "yes" and "no", so the answer is a letter, which the Neural Engine
     /// models also read. With a `grid`, a `learned` observation whose network is trained is answered by the network.
     private func decideSeeing(
-        _ profile: PlayProfile, jpeg: Data, grid: [Float]?, model: String, engine: String?
+        _ profile: PlayProfile, jpeg: Data, grid: [Float]?, model: String, engine: String?, lastMove: String? = nil
     ) async throws -> Seen {
         let images = [ImageInput(data: jpeg, mimeType: "image/jpeg")]
         var seen = Seen(result: DecisionResult(scores: []), margins: [])
@@ -411,6 +411,7 @@ extension PlayController {
             seen.encodeMilliseconds += result.encodeMilliseconds
             seen.decodeMilliseconds += result.decodeMilliseconds
         }
+        if let lastMove, !lastMove.isEmpty { sentences.append("The last move was: \(lastMove).") }
         let situation = ([profile.situation] + sentences).filter { !$0.isEmpty }.joined(separator: " ")
         var request = DecisionRequest(
             id: UUID().uuidString, model: model, state: situation, images: images, question: question(profile),
@@ -475,7 +476,10 @@ extension PlayController {
         }
         let seen: Seen
         do {
-            seen = try await decideSeeing(profile, jpeg: jpeg, grid: grid, model: model, engine: choice.engine)
+            // The choice shown last is the previous move of this game (or, on its first screen, of the last one).
+            let last = choices.first(where: \.chosen).flatMap { shown in profile.actions.first { $0.id == shown.id } }
+            let move = profile.tellsLastMove ? last?.description : nil
+            seen = try await decideSeeing(profile, jpeg: jpeg, grid: grid, model: model, engine: choice.engine, lastMove: move)
         } catch InferenceError.requestInProgress {
             return .busy
         } catch {

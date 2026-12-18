@@ -45,6 +45,7 @@ struct PlayProfileEditor: View {
                     TextField("状況の説明", text: $profile.situation, axis: .vertical)
                     TextField("質問", text: $profile.question, axis: .vertical)
                     TextField("観察（質問 | はいのときの文 | いいえのときの文 | しきい値、1 行に 1 つ）", text: observationText, axis: .vertical)
+                    Toggle("直前の操作をモデルに伝える", isOn: $profile.tellsLastMove)
                 } header: {
                     Text("モデルへの指示")
                 } footer: {
