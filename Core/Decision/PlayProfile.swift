@@ -63,9 +63,9 @@ struct PlayProfile: Codable, Sendable, Equatable, Identifiable {
     /// Folder name of a Core ML model in Application Support/CoreML that runs the language model on the Neural Engine
     /// (LiquidAI d1, scripts/coreml). Empty: llama.cpp on the GPU.
     var neuralEngineModel = ""
-    /// Yes-or-no questions about the screen, asked with every decision. How much more the model answers yes than no
-    /// becomes part of what the learned correction sees: decision models judge plain questions like "is a car ahead in
-    /// the hamster's lane" well even when they cannot weigh them into a choice.
+    /// Yes-or-no questions about the screen, asked before every decision, one `PlayObservation` line each. Decision models
+    /// judge plain questions like "is a car ahead in the hamster's lane" well even when they cannot weigh them into a
+    /// choice; told what they found, as sentences in the situation, they choose much better.
     var observations: [String] = []
 
     static let imageWidths = [192, 256, 360]
@@ -241,5 +241,30 @@ extension PlayProfile {
         usesLearning = try container.decodeIfPresent(Bool.self, forKey: .usesLearning) ?? true
         neuralEngineModel = try container.decodeIfPresent(String.self, forKey: .neuralEngineModel) ?? ""
         observations = try container.decodeIfPresent([String].self, forKey: .observations) ?? []
+    }
+}
+
+/// One observation of a game: `question | sentence when yes | sentence when no | threshold`. Everything after the
+/// question may be left out. The model's yes score minus its no score is compared with the threshold (0 when left out)
+/// to pick the sentence, which joins the situation of the action question; the difference itself is a feature of the
+/// learned correction. Models lean towards yes or no differently for each question, hence the threshold.
+struct PlayObservation: Equatable, Sendable {
+    let question: String
+    let yes: String
+    let no: String
+    let threshold: Float
+
+    init(_ line: String) {
+        let parts = line.split(separator: "|", omittingEmptySubsequences: false)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+        question = parts[0]
+        yes = parts.count > 1 ? parts[1] : ""
+        no = parts.count > 2 ? parts[2] : ""
+        threshold = parts.count > 3 ? Float(parts[3]) ?? 0 : 0
+    }
+
+    /// The sentence for a yes-minus-no score; empty when there is none for that side.
+    func sentence(for margin: Float) -> String {
+        margin > threshold ? yes : no
     }
 }

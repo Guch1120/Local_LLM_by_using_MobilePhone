@@ -249,4 +249,15 @@ final class PlayProfileTests: XCTestCase {
         edited.fastMode = true
         XCTAssertEqual(try JSONDecoder().decode(PlayProfile.self, from: JSONEncoder().encode(edited)), edited)
     }
+
+    func testObservationLinesPickASentence() {
+        let full = PlayObservation("Is a car ahead? | A car is ahead. | The lane is clear. | 0.4")
+        XCTAssertEqual(full.question, "Is a car ahead?")
+        XCTAssertEqual(full.sentence(for: 0.5), "A car is ahead.")
+        XCTAssertEqual(full.sentence(for: 0.4), "The lane is clear.")
+        let bare = PlayObservation("Is the grass close on the right?")
+        XCTAssertEqual(bare.threshold, 0)
+        XCTAssertEqual(bare.sentence(for: 1), "")
+        XCTAssertEqual(PlayObservation("Q | yes |  | x").threshold, 0)
+    }
 }

@@ -44,12 +44,13 @@ struct PlayProfileEditor: View {
                 Section {
                     TextField("状況の説明", text: $profile.situation, axis: .vertical)
                     TextField("質問", text: $profile.question, axis: .vertical)
-                    TextField("観察（はい・いいえで答える質問、1 行に 1 つ）", text: observationText, axis: .vertical)
+                    TextField("観察（質問 | はいのときの文 | いいえのときの文 | しきい値、1 行に 1 つ）", text: observationText, axis: .vertical)
                 } header: {
                     Text("モデルへの指示")
                 } footer: {
                     Text("モデルは画面の画像とこの説明を読み、下の操作から 1 つを選びます。意思決定モデルは英語で学習されているため、英語で書くと精度が上がりやすいです。"
-                        + "観察の答えは、学習した補正が操作を選ぶ手がかりになります（1 つにつき判断 1 回分の時間がかかります）。")
+                        + "観察は、操作を選ぶ前に画面について聞く「はい・いいえ」の質問です。答えに合う文が状況の説明に加わり、"
+                        + "学習した補正の手がかりにもなります（1 つにつき判断 1 回分の時間がかかります）。")
                 }
                 actionsSection
                 Section {

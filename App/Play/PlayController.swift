@@ -368,15 +368,27 @@ extension PlayController {
         }
     }
 
-    /// The profile's observations of one screen: for each yes-or-no question, the model's yes score minus its no score.
-    /// Asked as a choice between "yes" and "no", so the answer is a letter, which the Neural Engine models also read.
-    private func observe(_ profile: PlayProfile, jpeg: Data, model: String, engine: String?) async throws -> [Float] {
-        var margins: [Float] = []
-        for text in profile.observations {
+    /// A decision on one screen, after the profile's observations of it.
+    private struct Seen {
+        var result: DecisionResult
+        /// For each observation, the model's yes score minus its no score.
+        var margins: [Float]
+        /// Of all the model's passes, observations included.
+        var encodeMilliseconds = 0.0
+        var decodeMilliseconds = 0.0
+    }
+
+    /// Asks the profile's observations of a screen, then the action question with the sentences they chose added to the
+    /// situation. An observation is a choice between "yes" and "no", so the answer is a letter, which the Neural Engine
+    /// models also read.
+    private func decideSeeing(_ profile: PlayProfile, jpeg: Data, model: String, engine: String?) async throws -> Seen {
+        let images = [ImageInput(data: jpeg, mimeType: "image/jpeg")]
+        var seen = Seen(result: DecisionResult(scores: []), margins: [])
+        var sentences: [String] = []
+        for observation in profile.observations.map(PlayObservation.init) {
             var request = DecisionRequest(
-                id: UUID().uuidString, model: model, state: profile.situation,
-                images: [ImageInput(data: jpeg, mimeType: "image/jpeg")],
-                question: DecisionQuestion(id: "observation", kind: .choice, instructions: text, options: [
+                id: UUID().uuidString, model: model, state: profile.situation, images: images,
+                question: DecisionQuestion(id: "observation", kind: .choice, instructions: observation.question, options: [
                     .init(key: "yes"), .init(key: "no")
                 ]),
                 wantsFeatures: false
@@ -385,9 +397,23 @@ extension PlayController {
             guard let result = try await appState?.decideOnDevice(request), result.scores.count == 2 else {
                 throw InferenceError.backendUnavailable("The model did not answer an observation.")
             }
-            margins.append(Float(result.scores[0] - result.scores[1]))
+            let margin = Float(result.scores[0] - result.scores[1])
+            seen.margins.append(margin)
+            sentences.append(observation.sentence(for: margin))
+            seen.encodeMilliseconds += result.encodeMilliseconds
+            seen.decodeMilliseconds += result.decodeMilliseconds
         }
-        return margins
+        let situation = ([profile.situation] + sentences).filter { !$0.isEmpty }.joined(separator: " ")
+        var request = DecisionRequest(
+            id: UUID().uuidString, model: model, state: situation, images: images, question: question(profile),
+            wantsFeatures: true
+        )
+        request.neuralEngineModel = engine
+        guard let result = try await appState?.decideOnDevice(request) else { throw InferenceError.modelNotLoaded }
+        seen.result = result
+        seen.encodeMilliseconds += result.encodeMilliseconds
+        seen.decodeMilliseconds += result.decodeMilliseconds
+        return seen
     }
 
     /// The profile's Neural Engine model when it is loaded, so decisions run on it; nil otherwise.
@@ -439,24 +465,19 @@ extension PlayController {
             let silent = [Float](repeating: 0, count: profile.actions.count)
             return .chosen(prior: silent, features: grid, scores: fast.scores(features: grid, prior: silent))
         }
-        var request = DecisionRequest(
-            id: UUID().uuidString, model: model, state: profile.situation,
-            images: [ImageInput(data: jpeg, mimeType: "image/jpeg")], question: question(profile), wantsFeatures: true
-        )
-        request.neuralEngineModel = choice.engine
-        let result: DecisionResult, seen: [Float]
+        let seen: Seen
         do {
-            result = try await appState?.decideOnDevice(request) ?? DecisionResult(scores: [])
-            seen = try await observe(profile, jpeg: jpeg, model: model, engine: choice.engine)
+            seen = try await decideSeeing(profile, jpeg: jpeg, model: model, engine: choice.engine)
         } catch InferenceError.requestInProgress {
             return .busy
         } catch {
             status = "判断に失敗しました: \(error.localizedDescription)"
             return .failed
         }
+        let result = seen.result
         guard result.scores.count == profile.actions.count else { return .failed }
-        (lastEncodeMilliseconds, lastDecodeMilliseconds) = (result.encodeMilliseconds, result.decodeMilliseconds)
-        let prior = result.scores.map(Float.init), features = result.features + seen + grid
+        (lastEncodeMilliseconds, lastDecodeMilliseconds) = (seen.encodeMilliseconds, seen.decodeMilliseconds)
+        let prior = result.scores.map(Float.init), features = result.features + seen.margins + grid
         return .chosen(prior: prior, features: features, scores: network?.scores(features: features, prior: prior) ?? result.scores)
     }
 
@@ -739,19 +760,15 @@ extension PlayController {
             guard let jpeg = await store.image(records[index].id, profile.id), let grid = PixelGrid.values(jpeg: jpeg)?.values else {
                 continue
             }
-            var request = DecisionRequest(
-                id: UUID().uuidString, model: model.id, state: profile.situation,
-                images: [ImageInput(data: jpeg, mimeType: "image/jpeg")], question: question(profile), wantsFeatures: true
-            )
-            request.neuralEngineModel = model.engine
-            guard let result = await decideWhenFree(request),
-                  let seen = try? await observe(profile, jpeg: jpeg, model: model.id, engine: model.engine) else {
+            guard let seen = await decideWhenFree({ try await self.decideSeeing(
+                profile, jpeg: jpeg, model: model.id, engine: model.engine
+            ) }) else {
                 status = "モデルが応答しないため、学習を中止しました。"
                 return false
             }
             records[index].featureKey = key
-            records[index].prior = result.scores.map(Float.init)
-            try? await store.update(records[index], features: result.features + seen + grid, in: profile.id)
+            records[index].prior = seen.result.scores.map(Float.init)
+            try? await store.update(records[index], features: seen.result.features + seen.margins + grid, in: profile.id)
         }
         try? await store.save(profile.id)
         return true
@@ -779,10 +796,10 @@ extension PlayController {
     }
 
     /// Waits while the API or the chat holds the model.
-    private func decideWhenFree(_ request: DecisionRequest) async -> DecisionResult? {
+    private func decideWhenFree<Answer>(_ ask: () async throws -> Answer?) async -> Answer? {
         for _ in 0..<100 {
             do {
-                return try await appState?.decideOnDevice(request)
+                return try await ask()
             } catch InferenceError.requestInProgress {
                 try? await Task.sleep(for: .milliseconds(300))
             } catch {
@@ -887,16 +904,10 @@ extension PlayController {
         }
         let started = Date()
         let engine = neuralEngineInUse(profile)
-        var request = DecisionRequest(
-            id: UUID().uuidString, model: model.id, state: profile.situation,
-            images: [ImageInput(data: shot.jpeg, mimeType: "image/jpeg")], question: question(profile), wantsFeatures: true
-        )
-        request.neuralEngineModel = engine
         let result: DecisionResult, seen: [Float]
         do {
-            guard let answer = try await appState?.decideOnDevice(request) else { return }
-            result = answer
-            seen = try await observe(profile, jpeg: shot.jpeg, model: model.id, engine: engine)
+            let answer = try await decideSeeing(profile, jpeg: shot.jpeg, model: model.id, engine: engine)
+            (result, seen) = (answer.result, answer.margins)
         } catch InferenceError.requestInProgress {
             status = "ほかの処理がモデルを使っています。少し待ってからもう一度試してください。"
             return
