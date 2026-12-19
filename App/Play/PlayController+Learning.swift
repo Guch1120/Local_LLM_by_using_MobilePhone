@@ -23,7 +23,7 @@ extension PlayController {
         }
         observer = trained
         try? await store.saveObserver(trained, profile.id)
-        if let run = trained.report.map(Self.trainingRun) { await recordTraining(run, profile) }
+        if let run = trained.report.map({ Self.trainingRun($0) }) { await recordTraining(run, profile) }
         let agreement = trained.report?.agreement.map { "、モデルとの一致率 \(Int($0 * 100))%" } ?? ""
         messages.append("観察の網 \(samples.count) 件\(agreement)")
         return true
