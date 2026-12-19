@@ -252,8 +252,9 @@ extension PlayProfile {
 /// the question may be left out. The model's yes score minus its no score is compared with the threshold (0 when left
 /// out) to pick the sentence, which joins the situation of the action question; the difference itself is a feature of
 /// the learned correction. Models lean towards yes or no differently for each question, hence the threshold.
-/// `learned` lets a small network on the colour grid answer during play instead of the model, once it has learnt the
-/// model's answers on the saved screens: for what the grid shows plainly (which lane), it saves a model pass.
+/// `learned` lets the observer (a small convolutional network on the screen, `ScreenObserver`) answer during play instead
+/// of the model, once training has taught it the model's answers on the saved screens: each such observation saves a
+/// model pass, and the observer's answer (log-odds of yes) is compared with 0.
 struct PlayObservation: Equatable, Sendable {
     let question: String
     let yes: String

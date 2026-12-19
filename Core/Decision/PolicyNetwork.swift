@@ -296,16 +296,18 @@ struct PolicyNetwork: Codable, Sendable, Equatable {
     }
 }
 
-private struct AdamW {
+/// AdamW with weight decay 0.01; the networks here are small enough to keep its state in plain arrays.
+struct AdamW {
     private var first: [Float]
     private var second: [Float]
     private var steps = 0
-    private let rate: Float = 3e-3
+    private let rate: Float
     private let decay: Float = 1e-2
 
-    init(count: Int) {
+    init(count: Int, rate: Float = 3e-3) {
         first = [Float](repeating: 0, count: count)
         second = first
+        self.rate = rate
     }
 
     mutating func step(_ parameters: inout [Float], gradient: [Float]) {

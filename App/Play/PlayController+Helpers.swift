@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 /// Small pieces of the play controller: what a decision saw, and names derived from a game's settings.
@@ -30,17 +31,56 @@ extension PlayController {
         }
     }
 
-    /// The file name of the network that answers an observation.
-    static func observationNetworkName(_ observation: PlayObservation) -> String {
-        var hash: UInt64 = 0xcbf29ce484222325
-        for byte in observation.question.utf8 { hash = (hash ^ UInt64(byte)) &* 0x100000001b3 }
-        return "observation-" + String(hash, radix: 16)
-    }
-
     /// The feature key a played screen is saved under. When networks may have answered some observations, the saved
     /// margins are not the model's, so the key is marked and the next training lets the model read the screen again:
     /// the networks learn only from the model's own answers.
     static func recordKey(_ key: String, _ profile: PlayProfile) -> String {
         profile.observations.contains { PlayObservation($0).learned } ? key + "~learned" : key
+    }
+
+    // MARK: Observer
+
+    /// The questions of the `learned` observations, in order: the observer's outputs.
+    static func learnedQuestions(_ profile: PlayProfile) -> [String] {
+        profile.observations.map(PlayObservation.init).filter(\.learned).map(\.question)
+    }
+
+    /// The observer's answers for a screen, by question; nil when there is no observer for these observations.
+    func observerAnswers(_ image: CGImage, _ profile: PlayProfile) -> [String: Float]? {
+        guard let observer, observer.questions == Self.learnedQuestions(profile),
+              let pixels = PixelGrid.planes(image, height: observer.height, width: observer.width) else { return nil }
+        let answers = observer.answers(pixels)
+        guard answers.count == observer.questions.count else { return nil }
+        return Dictionary(zip(observer.questions, answers), uniquingKeysWith: { first, _ in first })
+    }
+
+    /// Screens saved under `key` (where the model itself answered the observations) with the model's answers to the
+    /// `learned` ones: the observer's examples, oldest first.
+    static func observerSamples(
+        _ records: [PlayRecord], key: String, _ profile: PlayProfile, store: ExperienceStore
+    ) async -> [ObserverSample] {
+        let observations = profile.observations.map(PlayObservation.init)
+        let learned = observations.indices.filter { observations[$0].learned }
+        var samples: [ObserverSample] = []
+        for record in records.sorted(by: { $0.time < $1.time }) where record.featureKey == key {
+            guard let features = await store.features(record.id, profile.id),
+                  features.count >= PixelGrid.count + observations.count,
+                  let jpeg = await store.image(record.id, profile.id), let image = PixelGrid.values(jpeg: jpeg)?.image,
+                  let pixels = PixelGrid.planes(image, height: ScreenObserver.defaultHeight, width: ScreenObserver.defaultWidth)
+            else { continue }
+            let margins = features[(features.count - PixelGrid.count - observations.count)...]
+            let answers = learned.map { margins[margins.startIndex + $0] > observations[$0].threshold }
+            samples.append(ObserverSample(pixels: pixels, answers: answers))
+        }
+        return samples
+    }
+
+    /// The observer's training as a line of the training history.
+    static func trainingRun(_ report: ObserverTrainingReport) -> TrainingRun {
+        TrainingRun(network: "observer", report: PolicyTrainingReport(
+            samples: report.samples, validationSamples: report.validationSamples, baselineAccuracy: nil,
+            learnedAccuracy: report.agreement, trainingLoss: report.trainingLoss, validationLoss: report.validationLoss,
+            passes: report.trainingLoss.count
+        ))
     }
 }

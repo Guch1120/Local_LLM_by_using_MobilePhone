@@ -59,8 +59,8 @@ final class PlayController: ObservableObject {
     private var network: PolicyNetwork?
     /// The fast mode's network, which reads only the colour grid.
     private var gridNetwork: PolicyNetwork?
-    /// Networks that answer `learned` observations from the colour grid, by `observationNetworkName`.
-    private var observationNetworks: [String: PolicyNetwork] = [:]
+    /// The network that answers the `learned` observations from the screen.
+    private(set) var observer: ScreenObserver?
     private var nextEpisode = 1
     /// The newest screen while a person plays, and the one from just before their touch.
     private var latestShot: Shot?
@@ -106,11 +106,7 @@ final class PlayController: ObservableObject {
         countRecords(records)
         network = await store.network(profile.id)
         gridNetwork = await store.network(profile.id, name: Self.gridNetworkName)
-        observationNetworks = [:]
-        for observation in profile.observations.map(PlayObservation.init) where observation.learned {
-            let name = Self.observationNetworkName(observation)
-            observationNetworks[name] = await store.network(profile.id, name: name)
-        }
+        observer = await store.observer(profile.id)
         gameHistory = await store.games(profile.id)
         trainingHistory = await store.trainings(profile.id)
         report = nil
@@ -158,7 +154,7 @@ final class PlayController: ObservableObject {
         await store.erase(profile.id)
         network = nil
         gridNetwork = nil
-        observationNetworks = [:]
+        observer = nil
         report = nil
         gameHistory = []
         trainingHistory = []
@@ -290,7 +286,8 @@ extension PlayController {
                 ? network.flatMap { $0.featureKey == key && $0.actions == profile.actionIDs ? $0 : nil } : nil
             networkActive = actionNetwork != nil
             let prior: [Float], features: [Float], scores: [Double]
-            switch await decide(profile, jpeg: shot.jpeg, grid: grid, Decider(model.id, engine, currentFast, actionNetwork)) {
+            let decider = Decider(model.id, engine, currentFast, actionNetwork)
+            switch await decide(profile, jpeg: shot.jpeg, grid: grid, observed: observerAnswers(shot.image, profile), decider) {
             case let .chosen(chosenPrior, chosenFeatures, chosenScores):
                 (prior, features, scores) = (chosenPrior, chosenFeatures, chosenScores)
             case .busy:
@@ -378,18 +375,16 @@ extension PlayController {
 
     /// Asks the profile's observations of a screen, then the action question with the sentences they chose added to the
     /// situation. An observation is a choice between "yes" and "no", so the answer is a letter, which the Neural Engine
-    /// models also read. With a `grid`, a `learned` observation whose network is trained is answered by the network.
+    /// models also read. `observed` holds the observer's answers by question: a `learned` observation found there is
+    /// answered without the model.
     private func decideSeeing(
-        _ profile: PlayProfile, jpeg: Data, grid: [Float]?, model: String, engine: String?, lastMove: String? = nil
+        _ profile: PlayProfile, jpeg: Data, observed: [String: Float]?, model: String, engine: String?, lastMove: String? = nil
     ) async throws -> Seen {
         let images = [ImageInput(data: jpeg, mimeType: "image/jpeg")]
         var seen = Seen(result: DecisionResult(scores: []), margins: [])
         var sentences: [String] = []
         for observation in profile.observations.map(PlayObservation.init) {
-            if let grid, observation.learned,
-               let network = observationNetworks[Self.observationNetworkName(observation)], network.inputSize == grid.count {
-                let scores = network.scores(features: grid, prior: [0, 0])
-                let margin = Float(scores[0] - scores[1])
+            if observation.learned, let margin = observed?[observation.question] {
                 seen.margins.append(margin)
                 sentences.append(margin > 0 ? observation.yes : observation.no)
                 continue
@@ -467,7 +462,9 @@ extension PlayController {
         return (engine, label)
     }
 
-    private func decide(_ profile: PlayProfile, jpeg: Data, grid: [Float], _ choice: Decider) async -> Decision {
+    private func decide(
+        _ profile: PlayProfile, jpeg: Data, grid: [Float], observed: [String: Float]?, _ choice: Decider
+    ) async -> Decision {
         (lastEncodeMilliseconds, lastDecodeMilliseconds) = (0, 0)
         let (model, fast, network) = (choice.model, choice.fast, choice.network)
         if let fast {
@@ -479,7 +476,7 @@ extension PlayController {
             // The choice shown last is the previous move of this game (or, on its first screen, of the last one).
             let last = choices.first(where: \.chosen).flatMap { shown in profile.actions.first { $0.id == shown.id } }
             let move = profile.tellsLastMove ? last?.description : nil
-            seen = try await decideSeeing(profile, jpeg: jpeg, grid: grid, model: model, engine: choice.engine, lastMove: move)
+            seen = try await decideSeeing(profile, jpeg: jpeg, observed: observed, model: model, engine: choice.engine, lastMove: move)
         } catch InferenceError.requestInProgress {
             return .busy
         } catch {
@@ -711,13 +708,13 @@ extension PlayController {
             }
         }
         if let teacher, !teacher.isEmpty, model != nil {
-            guard await trainObservations(records, key: teacher, profile, messages: &messages) else { return }
+            guard await trainObserver(records, key: teacher, profile, messages: &messages) else { return }
         }
         let gridSamples = await gridSamples(records, weights: weights, teacher: teacher, profile)
         if gridSamples.count >= 10 {
             status = "高速モード用に学習中（\(gridSamples.count) 件）"
             let name = Self.gridNetworkName
-            guard let trained = await fit(gridSamples, actions: profile.actionIDs, key: name, progress: 0.85...1) else {
+            guard let trained = await fit(gridSamples, actions: profile.actionIDs, key: name, progress: 0.95...1) else {
                 status = "学習を中止しました。"
                 return
             }
@@ -741,36 +738,28 @@ extension PlayController {
         if self.profile?.id == profile.id { trainingHistory.append(run) }
     }
 
-    /// Trains the networks of `learned` observations on the model's own answers (the margins saved under `key`), with the
-    /// colour grid as input. False when training was stopped.
-    private func trainObservations(
+    /// Trains the observer of the `learned` observations on the model's own answers (the margins saved under `key`).
+    /// False when training was stopped.
+    private func trainObserver(
         _ records: [PlayRecord], key: String, _ profile: PlayProfile, messages: inout [String]
     ) async -> Bool {
-        let observations = profile.observations.map(PlayObservation.init)
-        for (index, observation) in observations.enumerated() where observation.learned {
-            var samples: [PolicySample] = []
-            for record in records where record.featureKey == key {
-                guard let features = await store.features(record.id, profile.id),
-                      features.count >= PixelGrid.count + observations.count else { continue }
-                let margin = features[features.count - PixelGrid.count - observations.count + index]
-                samples.append(PolicySample(
-                    features: Array(features.suffix(PixelGrid.count)), prior: [0, 0],
-                    action: margin > observation.threshold ? 0 : 1, weight: 1
-                ))
-            }
-            guard samples.count >= 10 else { continue }
-            let name = Self.observationNetworkName(observation)
-            status = "観察「\(observation.question.prefix(30))…」を学習中（\(samples.count) 件）"
-            guard let trained = await fit(samples, actions: ["yes", "no"], key: name, progress: 0.85...0.9) else {
-                status = "学習を中止しました。"
-                return false
-            }
-            observationNetworks[name] = trained.network
-            try? await store.saveNetwork(trained.network, profile.id, name: name)
-            await recordTraining(TrainingRun(network: name, report: trained.report), profile)
-            let accuracy = trained.report.learnedAccuracy.map { "、一致率 \(Int($0 * 100))%" } ?? ""
-            messages.append("観察 \(index + 1) \(samples.count) 件\(accuracy)")
+        let questions = Self.learnedQuestions(profile)
+        guard !questions.isEmpty else { return true }
+        status = "観察の網のために画面を読み込んでいます"
+        let samples = await Self.observerSamples(records, key: key, profile, store: store)
+        guard samples.count >= 10 else { return true }
+        status = "観察の網を学習中（\(samples.count) 件）"
+        guard let trained = await runTraining(progress: 0.85...0.95, { stop in
+            ScreenObserver.train(samples: samples, questions: questions, progress: stop)
+        }) else {
+            status = "学習を中止しました。"
+            return false
         }
+        observer = trained
+        try? await store.saveObserver(trained, profile.id)
+        if let run = trained.report.map(Self.trainingRun) { await recordTraining(run, profile) }
+        let agreement = trained.report?.agreement.map { "、モデルとの一致率 \(Int($0 * 100))%" } ?? ""
+        messages.append("観察の網 \(samples.count) 件\(agreement)")
         return true
     }
 
@@ -827,7 +816,7 @@ extension PlayController {
                 continue
             }
             guard let seen = await decideWhenFree({ try await self.decideSeeing(
-                profile, jpeg: jpeg, grid: nil, model: model.id, engine: model.engine
+                profile, jpeg: jpeg, observed: nil, model: model.id, engine: model.engine
             ) }) else {
                 status = "モデルが応答しないため、学習を中止しました。"
                 return false
@@ -844,9 +833,18 @@ extension PlayController {
     private func fit(
         _ samples: [PolicySample], actions: [String], key: String, progress range: ClosedRange<Double>
     ) async -> (network: PolicyNetwork, report: PolicyTrainingReport)? {
+        await runTraining(progress: range) { stop in
+            PolicyNetwork.train(samples: samples, actions: actions, featureKey: key, progress: stop)
+        }
+    }
+
+    /// Runs a training job off the main actor, showing its progress within `range`; nil when it was stopped.
+    private func runTraining<Result: Sendable>(
+        progress range: ClosedRange<Double>, _ work: @escaping @Sendable ((Double) -> Bool) -> Result?
+    ) async -> Result? {
         let progress = ProgressBox()
         let job = Task.detached(priority: .userInitiated) {
-            let result = PolicyNetwork.train(samples: samples, actions: actions, featureKey: key) { value in
+            let result = work { value in
                 progress.value = min(value, 0.99)
                 return !Task.isCancelled
             }
@@ -974,7 +972,9 @@ extension PlayController {
         let engine = neuralEngineInUse(profile)
         let result: DecisionResult, seen: [Float]
         do {
-            let answer = try await decideSeeing(profile, jpeg: shot.jpeg, grid: grid, model: model.id, engine: engine)
+            let answer = try await decideSeeing(
+                profile, jpeg: shot.jpeg, observed: observerAnswers(shot.image, profile), model: model.id, engine: engine
+            )
             (result, seen) = (answer.result, answer.margins)
         } catch InferenceError.requestInProgress {
             status = "ほかの処理がモデルを使っています。少し待ってからもう一度試してください。"

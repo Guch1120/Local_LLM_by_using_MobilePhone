@@ -31,6 +31,25 @@ enum PixelGrid {
         return (values, image)
     }
 
+    /// The screen at `height` x `width`, as three colour planes (red, then green, then blue) of 0...255 values.
+    static func planes(_ image: CGImage, height: Int, width: Int) -> [UInt8]? {
+        var bytes = [UInt8](repeating: 0, count: width * height * 4)
+        let drawn = bytes.withUnsafeMutableBytes { buffer -> Bool in
+            guard let context = CGContext(
+                data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+            ) else { return false }
+            context.interpolationQuality = .medium
+            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        guard drawn else { return nil }
+        let plane = width * height
+        var planes = [UInt8](repeating: 0, count: 3 * plane)
+        for cell in 0..<plane { for channel in 0..<3 { planes[channel * plane + cell] = bytes[cell * 4 + channel] } }
+        return planes
+    }
+
     /// Mean absolute difference of two grids, 0 (same) ... 1.
     static func change(_ first: [Float], _ second: [Float]) -> Float {
         guard first.count == second.count, !first.isEmpty else { return 1 }

@@ -233,6 +233,57 @@ final class PolicySplitTests: XCTestCase {
     }
 }
 
+final class ScreenObserverTests: XCTestCase {
+    /// The backward pass against finite differences, on a linear function of the logits so that the loss is smooth.
+    func testGradientsMatchFiniteDifferences() {
+        let shape = ObserverShape(height: 8, width: 8, channels: [2, 3], hidden: 4, outputs: 2)
+        var generator = SeededGenerator(seed: 5)
+        var parameters = shape.initialParameters(seed: 3)
+        for index in parameters.indices { parameters[index] += generator.nextNormal() * 0.05 }
+        let batch = 2
+        let input = (0..<3 * batch * 64).map { _ in generator.nextNormal() }
+        let direction = (0..<batch * shape.outputs).map { _ in generator.nextNormal() }
+        func value(_ parameters: [Float]) -> Double {
+            var pass = ObserverPass(shape: shape, batch: batch)
+            return zip(pass.forward(input, parameters: parameters), direction).reduce(0) { $0 + Double($1.0 * $1.1) }
+        }
+        var pass = ObserverPass(shape: shape, batch: batch)
+        _ = pass.forward(input, parameters: parameters)
+        let gradient = pass.backward(direction, parameters: parameters)
+        let probes = [0, 7, shape.convOffsets[0].biases, shape.convOffsets[1].weights + 11, shape.convOffsets[1].biases + 1,
+                      shape.hiddenOffset + 5, shape.outputOffset - 2, shape.outputOffset + 3, shape.parameterCount - 1]
+        for index in probes {
+            var up = parameters, down = parameters
+            // A small step, so that no ReLU or pooling choice flips between the two points.
+            up[index] += 1e-3
+            down[index] -= 1e-3
+            let numeric = (value(up) - value(down)) / 2e-3
+            XCTAssertEqual(Double(gradient[index]), numeric, accuracy: 1e-2 + 0.05 * abs(numeric), "parameter \(index)")
+        }
+    }
+
+    /// A bright block on the left half means yes: a tiny observer learns it from the answers alone.
+    func testLearnsWhereSomethingIs() throws {
+        var generator = SeededGenerator(seed: 9)
+        let samples = (0..<240).map { index -> ObserverSample in
+            let left = index % 2 == 0
+            var pixels = (0..<3 * 16 * 16).map { _ in UInt8.random(in: 40...90, using: &generator) }
+            let row = Int.random(in: 2...10, using: &generator), column = Int.random(in: left ? 1...4 : 9...12, using: &generator)
+            for channel in 0..<3 { for y in row..<row + 3 { for x in column..<column + 3 { pixels[channel * 256 + y * 16 + x] = 250 } } }
+            return ObserverSample(pixels: pixels, answers: [left])
+        }
+        let observer = try XCTUnwrap(ScreenObserver.train(
+            samples: samples, questions: ["left?"], height: 16, width: 16, channels: [4, 8], hiddenSize: 8,
+            memberCount: 2, epochs: 8
+        ))
+        XCTAssertEqual(observer.report?.validationSamples, 24)
+        XCTAssertGreaterThan(observer.report?.agreement ?? 0, 0.9)
+        XCTAssertEqual(observer.answers(samples[0].pixels).count, 1)
+        let decoded = try PropertyListDecoder().decode(ScreenObserver.self, from: PropertyListEncoder().encode(observer))
+        XCTAssertEqual(decoded, observer)
+    }
+}
+
 final class PlayProfileTests: XCTestCase {
     func testProfilesSavedBeforeNewSettingsStillLoad() throws {
         var old = try JSONSerialization.jsonObject(with: JSONEncoder().encode(PlayProfile.sample())) as? [String: Any] ?? [:]
