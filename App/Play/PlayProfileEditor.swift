@@ -68,6 +68,7 @@ struct PlayProfileEditor: View {
                     VStack(alignment: .leading) {
                         Text("ランダムな操作の割合 \(Int(profile.exploration * 100))%" + (profile.exploration >= 1 ? "（比較用のランダム操作）" : ""))
                         Slider(value: $profile.exploration, in: 0...1, step: 0.01)
+                        Toggle("ゲームオーバーから危険な操作を学ぶ", isOn: $profile.learnsFromGameOver)
                     }
                     TextField("スコアを返す JavaScript（任意）", text: $profile.scoreScript, axis: .vertical)
                         .font(.footnote.monospaced())

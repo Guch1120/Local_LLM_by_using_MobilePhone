@@ -25,7 +25,7 @@ final class PlayController: ObservableObject {
     @Published private(set) var profiles: [PlayProfile] = []
     @Published var selectedID: UUID?
     @Published private(set) var mode = Mode.idle
-    @Published private(set) var status = ""
+    @Published var status = ""
     @Published private(set) var choices: [Choice] = []
     @Published private(set) var lastMilliseconds: Double?
     /// Where the last step's time went: taking the picture, and choosing.
@@ -53,14 +53,16 @@ final class PlayController: ObservableObject {
     @Published private(set) var trainingHistory: [TrainingRun] = []
 
     let page = PlayPage()
-    private let store = ExperienceStore()
+    let store = ExperienceStore()
     private weak var appState: AppState?
     private var loop: Task<Void, Never>?
     private var network: PolicyNetwork?
     /// The fast mode's network, which reads only the colour grid.
     private var gridNetwork: PolicyNetwork?
     /// The network that answers the `learned` observations from the screen.
-    private(set) var observer: ScreenObserver?
+    var observer: ScreenObserver?
+    /// The network that learns from game overs which move is risky on which screen.
+    var risk: ScreenObserver?
     private var nextEpisode = 1
     /// The newest screen while a person plays, and the one from just before their touch.
     private var latestShot: Shot?
@@ -106,7 +108,7 @@ final class PlayController: ObservableObject {
         countRecords(records)
         network = await store.network(profile.id)
         gridNetwork = await store.network(profile.id, name: Self.gridNetworkName)
-        observer = await store.observer(profile.id)
+        (observer, risk) = (await store.observer(profile.id), await store.observer(profile.id, name: Self.riskName))
         gameHistory = await store.games(profile.id)
         trainingHistory = await store.trainings(profile.id)
         report = nil
@@ -154,7 +156,7 @@ final class PlayController: ObservableObject {
         await store.erase(profile.id)
         network = nil
         gridNetwork = nil
-        observer = nil
+        (observer, risk) = (nil, nil)
         report = nil
         gameHistory = []
         trainingHistory = []
@@ -299,7 +301,7 @@ extension PlayController {
             guard !Task.isCancelled, mode == .playing else { break }
             lastChoiceMilliseconds = Date().timeIntervalSince(choosing) * 1000
             game.lapDecision(image: lastEncodeMilliseconds, text: lastDecodeMilliseconds)
-            let probabilities = DecisionResult.softmax(scores)
+            let probabilities = DecisionResult.softmax(riskAdjusted(scores, shot.image, profile))
             var chosen = probabilities.indices.max { probabilities[$0] < probabilities[$1] } ?? 0
             if Double.random(in: 0..<1, using: &generator) < profile.exploration {
                 chosen = Int.random(in: profile.actions.indices, using: &generator)
@@ -532,7 +534,7 @@ extension PlayController {
         if profile.trainsAutomatically {
             mode = .training
             // In the fast mode, waiting for the model to read the new screens would stop the play for seconds.
-            await train(profile, gridOnly: fastActive)
+            if profile.learnsFromGameOver { _ = await trainRisk(profile, quick: true) } else { await train(profile, gridOnly: fastActive) }
             guard !Task.isCancelled else { return }
             mode = .playing
         }
@@ -557,7 +559,6 @@ extension PlayController {
         let digits = text.filter { $0.isNumber || $0 == "." || $0 == "-" }
         return Double(digits)
     }
-
 
     /// `model` is nil when no model that reads images is loaded; then only the script can tell.
     private func isOver(_ profile: PlayProfile, image: Data, model: String?) async -> Bool {
@@ -710,6 +711,7 @@ extension PlayController {
         if let teacher, !teacher.isEmpty, model != nil {
             guard await trainObserver(records, key: teacher, profile, messages: &messages) else { return }
         }
+        if profile.learnsFromGameOver, let message = await trainRisk(profile, quick: false) { messages.append(message) }
         let gridSamples = await gridSamples(records, weights: weights, teacher: teacher, profile)
         if gridSamples.count >= 10 {
             status = "高速モード用に学習中（\(gridSamples.count) 件）"
@@ -733,34 +735,9 @@ extension PlayController {
         }
     }
 
-    private func recordTraining(_ run: TrainingRun, _ profile: PlayProfile) async {
+    func recordTraining(_ run: TrainingRun, _ profile: PlayProfile) async {
         try? await store.appendTraining(run, to: profile.id)
         if self.profile?.id == profile.id { trainingHistory.append(run) }
-    }
-
-    /// Trains the observer of the `learned` observations on the model's own answers (the margins saved under `key`).
-    /// False when training was stopped.
-    private func trainObserver(
-        _ records: [PlayRecord], key: String, _ profile: PlayProfile, messages: inout [String]
-    ) async -> Bool {
-        let questions = Self.learnedQuestions(profile)
-        guard !questions.isEmpty else { return true }
-        status = "観察の網のために画面を読み込んでいます"
-        let samples = await Self.observerSamples(records, key: key, profile, store: store)
-        guard samples.count >= 10 else { return true }
-        status = "観察の網を学習中（\(samples.count) 件）"
-        guard let trained = await runTraining(progress: 0.85...0.95, { stop in
-            ScreenObserver.train(samples: samples, questions: questions, progress: stop)
-        }) else {
-            status = "学習を中止しました。"
-            return false
-        }
-        observer = trained
-        try? await store.saveObserver(trained, profile.id)
-        if let run = trained.report.map(Self.trainingRun) { await recordTraining(run, profile) }
-        let agreement = trained.report?.agreement.map { "、モデルとの一致率 \(Int($0 * 100))%" } ?? ""
-        messages.append("観察の網 \(samples.count) 件\(agreement)")
-        return true
     }
 
     /// Examples for the fast mode's network, which reads only the colour grid that ends every saved feature file. Without
@@ -839,7 +816,7 @@ extension PlayController {
     }
 
     /// Runs a training job off the main actor, showing its progress within `range`; nil when it was stopped.
-    private func runTraining<Result: Sendable>(
+    func runTraining<Result: Sendable>(
         progress range: ClosedRange<Double>, _ work: @escaping @Sendable ((Double) -> Bool) -> Result?
     ) async -> Result? {
         let progress = ProgressBox()
@@ -913,7 +890,6 @@ extension PlayController {
             options: profile.actions.map { .init(key: $0.id, description: $0.description.isEmpty ? nil : $0.description) }
         )
     }
-
 
     /// What the saved features depend on: the model and what runs it (llama.cpp, or a Core ML model on the Neural Engine,
     /// whose scores differ a little), what it was asked, and the picture format.

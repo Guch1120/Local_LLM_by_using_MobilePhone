@@ -49,6 +49,10 @@ struct PlayProfile: Codable, Sendable, Equatable, Identifiable {
     /// How fast the page's clock runs, for tests (1: as usual). Below 1 the game's animation frames and
     /// `performance.now` are slowed, which slows games that move by elapsed time; the stall time stretches to match.
     var pageSpeed = 1.0
+    /// Learn from game overs which move is risky on which screen (`ScreenObserver` with one output per action: "the game
+    /// ended soon after this move"), and lower the model's score of risky moves. Learns after every game when training
+    /// automatically. The random moves (`exploration`) are what shows it other moves.
+    var learnsFromGameOver = false
     /// Input that starts the next round after a game over; nil reloads the page.
     var restart: PlayGesture?
     /// Share of random actions while playing, so that the app also learns about moves the model would not choose. 1 plays
@@ -249,6 +253,7 @@ extension PlayProfile {
         observations = try container.decodeIfPresent([String].self, forKey: .observations) ?? []
         tellsLastMove = try container.decodeIfPresent(Bool.self, forKey: .tellsLastMove) ?? false
         pageSpeed = min(1, max(0.1, try container.decodeIfPresent(Double.self, forKey: .pageSpeed) ?? 1))
+        learnsFromGameOver = try container.decodeIfPresent(Bool.self, forKey: .learnsFromGameOver) ?? false
     }
 }
 

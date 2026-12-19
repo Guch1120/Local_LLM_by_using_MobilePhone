@@ -269,7 +269,7 @@ final class ScreenObserverTests: XCTestCase {
             let left = index % 2 == 0
             var pixels = (0..<3 * 16 * 16).map { _ in UInt8.random(in: 40...90, using: &generator) }
             let row = Int.random(in: 2...10, using: &generator), column = Int.random(in: left ? 1...4 : 9...12, using: &generator)
-            for channel in 0..<3 { for y in row..<row + 3 { for x in column..<column + 3 { pixels[channel * 256 + y * 16 + x] = 250 } } }
+            for channel in 0..<3 { for line in row..<row + 3 { for spot in column..<column + 3 { pixels[channel * 256 + line * 16 + spot] = 250 } } }
             return ObserverSample(pixels: pixels, answers: [left])
         }
         let observer = try XCTUnwrap(ScreenObserver.train(
@@ -281,6 +281,32 @@ final class ScreenObserverTests: XCTestCase {
         XCTAssertEqual(observer.answers(samples[0].pixels).count, 1)
         let decoded = try PropertyListDecoder().decode(ScreenObserver.self, from: PropertyListEncoder().encode(observer))
         XCTAssertEqual(decoded, observer)
+    }
+
+    /// Only the move that was made has an outcome: an unknown answer must not be learned, and training can go on from
+    /// a previous network.
+    func testLearnsOnlyKnownAnswersAndGoesOn() throws {
+        var generator = SeededGenerator(seed: 5)
+        let samples = (0..<200).map { _ -> ObserverSample in
+            let left = Bool.random(using: &generator)
+            var pixels = (0..<3 * 16 * 16).map { _ in UInt8.random(in: 40...90, using: &generator) }
+            let column = left ? 2 : 11
+            for channel in 0..<3 { for line in 6..<9 { for spot in column..<column + 3 { pixels[channel * 256 + line * 16 + spot] = 250 } } }
+            // The second answer is "yes" everywhere but never known.
+            return ObserverSample(pixels: pixels, answers: [left, true], known: [true, false])
+        }
+        let first = try XCTUnwrap(ScreenObserver.train(
+            samples: samples, questions: ["left", "never"], height: 16, width: 16, channels: [8, 8], hiddenSize: 16,
+            memberCount: 1, epochs: 8, positiveWeight: 2
+        ))
+        XCTAssertGreaterThan(first.report?.agreement ?? 0, 0.9)
+        let goneOn = try XCTUnwrap(ScreenObserver.train(
+            samples: samples, questions: ["left", "never"], height: 16, width: 16, channels: [8, 8], hiddenSize: 16,
+            epochs: 1, previous: first
+        ))
+        XCTAssertEqual(goneOn.members.count, 1)
+        XCTAssertEqual(goneOn.mean, first.mean)
+        XCTAssertGreaterThan(goneOn.report?.agreement ?? 0, 0.9)
     }
 }
 

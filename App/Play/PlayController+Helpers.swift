@@ -76,8 +76,8 @@ extension PlayController {
     }
 
     /// The observer's training as a line of the training history.
-    static func trainingRun(_ report: ObserverTrainingReport) -> TrainingRun {
-        TrainingRun(network: "observer", report: PolicyTrainingReport(
+    static func trainingRun(_ report: ObserverTrainingReport, network: String = "observer") -> TrainingRun {
+        TrainingRun(network: network, report: PolicyTrainingReport(
             samples: report.samples, validationSamples: report.validationSamples, baselineAccuracy: nil,
             learnedAccuracy: report.agreement, trainingLoss: report.trainingLoss, validationLoss: report.validationLoss,
             passes: report.trainingLoss.count

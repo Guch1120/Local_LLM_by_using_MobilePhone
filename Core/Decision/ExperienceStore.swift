@@ -162,16 +162,17 @@ actor ExperienceStore {
         try encoder.encode(network).write(to: url, options: .atomic)
     }
 
-    func observer(_ profile: UUID) -> ScreenObserver? {
-        guard let data = try? Data(contentsOf: folder(profile).appendingPathComponent("observer.plist")) else { return nil }
+    /// `name`: "observer" answers the learned observations, "risk" the risk of each move.
+    func observer(_ profile: UUID, name: String = "observer") -> ScreenObserver? {
+        guard let data = try? Data(contentsOf: folder(profile).appendingPathComponent("\(name).plist")) else { return nil }
         return try? PropertyListDecoder().decode(ScreenObserver.self, from: data)
     }
 
-    func saveObserver(_ observer: ScreenObserver, _ profile: UUID) throws {
+    func saveObserver(_ observer: ScreenObserver, _ profile: UUID, name: String = "observer") throws {
         try fileManager.createDirectory(at: folder(profile), withIntermediateDirectories: true)
         let encoder = PropertyListEncoder()
         encoder.outputFormat = .binary
-        try encoder.encode(observer).write(to: folder(profile).appendingPathComponent("observer.plist"), options: .atomic)
+        try encoder.encode(observer).write(to: folder(profile).appendingPathComponent("\(name).plist"), options: .atomic)
     }
 
     /// Deletes what was recorded and learned for a game.

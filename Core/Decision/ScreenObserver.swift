@@ -8,6 +8,9 @@ import Accelerate
 struct ObserverSample: Sendable {
     let pixels: [UInt8]
     let answers: [Bool]
+    /// Which answers are known (nil: all). An unknown one adds nothing to the loss: for the risk of each move, only the
+    /// move that was made has an outcome.
+    var known: [Bool]?
 }
 
 struct ObserverTrainingReport: Codable, Sendable, Equatable {
@@ -87,23 +90,35 @@ struct ScreenObserver: Codable, Sendable, Equatable {
 
     // MARK: Training
 
-    /// Trains `memberCount` members from scratch. The newest tenth of the samples is held out to choose each member's
-    /// pass and to report agreement. `progress` gets 0...1 and returns false to stop.
+    /// Trains `memberCount` members from scratch, or goes on training the members of `previous` (same questions and
+    /// layers) with its normalization. The newest tenth of the samples is held out to choose each member's pass and to
+    /// report agreement. A yes counts `positiveWeight` times in the loss. `progress` gets 0...1 and returns false to stop.
     static func train(
         samples: [ObserverSample], questions: [String], height: Int = defaultHeight, width: Int = defaultWidth,
         channels: [Int] = [16, 32, 32, 32], hiddenSize: Int = 64, memberCount: Int = 3, epochs: Int = 12,
-        seed: UInt64 = 1, progress: (Double) -> Bool = { _ in true }
+        positiveWeight: Float = 1, previous: ScreenObserver? = nil, seed: UInt64 = 1,
+        progress: (Double) -> Bool = { _ in true }
     ) -> ScreenObserver? {
         var observer = ScreenObserver(questions: questions, height: height, width: width, channels: channels, hiddenSize: hiddenSize)
-        let usable = samples.filter { $0.pixels.count == observer.inputCount && $0.answers.count == questions.count }
+        let usable = samples.filter {
+            $0.pixels.count == observer.inputCount && $0.answers.count == questions.count && ($0.known?.count ?? questions.count) == questions.count
+        }
         guard usable.count >= 10, !questions.isEmpty else { return nil }
         let held = usable.count >= 50 ? usable.count / 10 : 0
         let training = Array(usable.dropLast(held)), validation = Array(usable.suffix(held))
-        observer.fitNormalization(training)
+        let start = previous.flatMap { $0.questions == questions && $0.shape.parameterCount == observer.shape.parameterCount ? $0 : nil }
+        if let start {
+            (observer.mean, observer.scale) = (start.mean, start.scale)
+        } else {
+            observer.fitNormalization(training)
+        }
+        let count = start?.members.count ?? memberCount
         var curves: (training: [Double], validation: [Double]) = ([], [])
-        for member in 0..<memberCount {
-            var trainer = ObserverTrainer(observer: observer, seed: seed &+ UInt64(member) &* 7919)
-            let stop = { (value: Double) in progress((Double(member) + value) / Double(memberCount)) }
+        for member in 0..<count {
+            var trainer = ObserverTrainer(
+                observer: observer, seed: seed &+ UInt64(member) &* 7919, initial: start?.members[member], positiveWeight: positiveWeight
+            )
+            let stop = { (value: Double) in progress((Double(member) + value) / Double(count)) }
             guard let result = trainer.run(training, validation: validation, epochs: epochs, progress: stop) else { return nil }
             observer.members.append(result.parameters)
             if member == 0 { curves = (result.training, result.validation) }
@@ -117,11 +132,14 @@ struct ScreenObserver: Codable, Sendable, Equatable {
 
     private func agreement(_ samples: [ObserverSample]) -> Double? {
         guard !samples.isEmpty else { return nil }
-        var hits = 0
+        var hits = 0, total = 0
         for sample in samples {
-            for (answer, truth) in zip(answers(sample.pixels), sample.answers) where (answer > 0) == truth { hits += 1 }
+            for (index, (answer, truth)) in zip(answers(sample.pixels), sample.answers).enumerated() where sample.known?[index] ?? true {
+                total += 1
+                if (answer > 0) == truth { hits += 1 }
+            }
         }
-        return Double(hits) / Double(samples.count * questions.count)
+        return total > 0 ? Double(hits) / Double(total) : nil
     }
 
     private mutating func fitNormalization(_ samples: [ObserverSample]) {
@@ -387,17 +405,22 @@ struct ObserverPass {
 private struct ObserverTrainer {
     let observer: ScreenObserver
     let seed: UInt64
+    /// Parameters to go on from; nil starts from fresh ones.
+    let initial: [Float]?
+    let positiveWeight: Float
 
-    init(observer: ScreenObserver, seed: UInt64) {
+    init(observer: ScreenObserver, seed: UInt64, initial: [Float]? = nil, positiveWeight: Float = 1) {
         self.observer = observer
         self.seed = seed
+        self.initial = initial
+        self.positiveWeight = positiveWeight
     }
 
     func run(
         _ samples: [ObserverSample], validation: [ObserverSample], epochs: Int, progress: (Double) -> Bool
     ) -> (parameters: [Float], training: [Double], validation: [Double])? {
         let shape = observer.shape
-        var parameters = shape.initialParameters(seed: seed)
+        var parameters = initial.flatMap { $0.count == shape.parameterCount ? $0 : nil } ?? shape.initialParameters(seed: seed)
         var optimizer = AdamW(count: parameters.count, rate: 2e-3)
         var generator = SeededGenerator(seed: seed &+ 17)
         var order = Array(samples.indices)
@@ -411,7 +434,7 @@ private struct ObserverTrainer {
                 let batch = order[start..<min(start + batchSize, order.count)].map { samples[$0] }
                 var pass = ObserverPass(shape: shape, batch: batch.count)
                 let logits = pass.forward(observer.input(batch), parameters: parameters)
-                let (loss, slope) = Self.loss(logits, batch, share: 1 / Float(batch.count * shape.outputs))
+                let (loss, slope) = Self.loss(logits, batch, share: 1 / Float(batch.count * shape.outputs), positiveWeight: positiveWeight)
                 total += loss
                 optimizer.step(&parameters, gradient: pass.backward(slope, parameters: parameters))
             }
@@ -431,22 +454,30 @@ private struct ObserverTrainer {
         for start in stride(from: 0, to: samples.count, by: 64) {
             let batch = Array(samples[start..<min(start + 64, samples.count)])
             var pass = ObserverPass(shape: observer.shape, batch: batch.count)
-            total += Self.loss(pass.forward(observer.input(batch), parameters: parameters), batch, share: 1).loss
+            total += Self.loss(pass.forward(observer.input(batch), parameters: parameters), batch, share: 1, positiveWeight: positiveWeight).loss
         }
         return total / Double(samples.count * observer.questions.count)
     }
 
-    /// Summed binary cross-entropy of a batch, and its gradient by the logits times `share`.
-    static func loss(_ logits: [Float], _ batch: [ObserverSample], share: Float) -> (loss: Double, slope: [Float]) {
+    /// Summed binary cross-entropy of a batch over the known answers (a yes weighted by `positiveWeight`), and its
+    /// gradient by the logits times `share`.
+    static func loss(_ logits: [Float], _ batch: [ObserverSample], share: Float, positiveWeight: Float) -> (loss: Double, slope: [Float]) {
         let outputs = batch.first?.answers.count ?? 0
         var total = 0.0
         var slope = [Float](repeating: 0, count: logits.count)
         for (sample, item) in batch.enumerated() {
-            for output in 0..<outputs {
-                let logit = logits[sample * outputs + output], truth: Float = item.answers[output] ? 1 : 0
-                // log(1 + e^-|z|) + max(z, 0) - z * y, stable for large |z|.
-                total += Double(log1pf(expf(-abs(logit))) + max(logit, 0) - logit * truth)
-                slope[sample * outputs + output] = (1 / (1 + expf(-logit)) - truth) * share
+            for output in 0..<outputs where item.known?[output] ?? true {
+                let logit = logits[sample * outputs + output]
+                // softplus(z) = log(1 + e^z), stable for large |z|; the loss is softplus(-z) for a yes, softplus(z) for a no.
+                let softplus = log1pf(expf(-abs(logit))) + max(logit, 0)
+                let probability = 1 / (1 + expf(-logit))
+                if item.answers[output] {
+                    total += Double(positiveWeight * (softplus - logit))
+                    slope[sample * outputs + output] = positiveWeight * (probability - 1) * share
+                } else {
+                    total += Double(softplus)
+                    slope[sample * outputs + output] = probability * share
+                }
             }
         }
         return (total, slope)
