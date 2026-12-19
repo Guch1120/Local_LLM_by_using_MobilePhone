@@ -83,6 +83,10 @@ struct PlayProfileEditor: View {
                             : "スコアが \(profile.stallMilliseconds) ms 止まったらゲームオーバー",
                         value: $profile.stallMilliseconds, in: 0...3000, step: 100
                     )
+                    Stepper(
+                        profile.pageSpeed >= 1 ? "ゲームの速さ（検証用）: 等倍" : "ゲームの速さ（検証用）: \(Int(profile.pageSpeed * 100))%",
+                        value: $profile.pageSpeed, in: 0.1...1, step: 0.05
+                    )
                     Toggle("ゲームオーバーをモデルに判定させる", isOn: $profile.judgeOverWithModel)
                         .disabled(!profile.overScript.isEmpty)
                     Picker("ゲームオーバー後", selection: restartChoice) {

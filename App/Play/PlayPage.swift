@@ -18,6 +18,8 @@ final class PlayPage: NSObject, ObservableObject, WKNavigationDelegate, WKScript
     /// Proves to the scripts in other frames that a forwarded input comes from this page's script.
     private let token = UUID().uuidString
     private let observer = TouchObserver(target: nil, action: nil)
+    private let controller = WKUserContentController()
+    private var clockSpeed = 1.0
 
     override init() {
         let configuration = WKWebViewConfiguration()
@@ -26,14 +28,10 @@ final class PlayPage: NSObject, ObservableObject, WKNavigationDelegate, WKScript
         configuration.websiteDataStore = .default()
         // The web view copies its configuration when it is created, so the controller is set before; scripts and
         // handlers added to the same controller later still apply.
-        let controller = WKUserContentController()
         configuration.userContentController = controller
         webView = WKWebView(frame: .zero, configuration: configuration)
         super.init()
-        controller.addUserScript(WKUserScript(
-            source: Self.script.replacingOccurrences(of: "__TOKEN__", with: token),
-            injectionTime: .atDocumentStart, forMainFrameOnly: false
-        ))
+        addScripts(clockSpeed: 1)
         // A weak proxy: the content controller would otherwise keep this object alive forever.
         controller.add(WeakMessageHandler(self), name: "localAIPlay")
         webView.navigationDelegate = self
@@ -48,10 +46,38 @@ final class PlayPage: NSObject, ObservableObject, WKNavigationDelegate, WKScript
         webView.addGestureRecognizer(observer)
     }
 
+    /// The page's own script, and with a speed below 1 the one that slows its clock. Applies from the next load.
+    private func addScripts(clockSpeed: Double) {
+        controller.removeAllUserScripts()
+        controller.addUserScript(WKUserScript(
+            source: Self.script.replacingOccurrences(of: "__TOKEN__", with: token),
+            injectionTime: .atDocumentStart, forMainFrameOnly: false
+        ))
+        guard clockSpeed < 1 else { return }
+        // Animation frame times and performance.now run slower from the moment the page starts: a game that moves by
+        // the time between frames moves slower; one that moves a fixed step per frame does not.
+        let source = """
+        (() => {
+          const speed = \(clockSpeed);
+          const frame = window.requestAnimationFrame.bind(window), now = performance.now.bind(performance);
+          const start = now(), slow = t => start + (t - start) * speed;
+          performance.now = () => slow(now());
+          window.requestAnimationFrame = callback => frame(t => callback(slow(t)));
+        })();
+        """
+        controller.addUserScript(WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: false))
+    }
+
+
     // MARK: Navigation
 
-    /// Opens a web address, `sample:lane-dodge`, or a search for anything else.
-    func open(_ text: String) {
+    /// Opens a web address, `sample:lane-dodge`, or a search for anything else. `clockSpeed` sets how fast the page's
+    /// clock runs (1: as usual); nil keeps the last one.
+    func open(_ text: String, clockSpeed speed: Double? = nil) {
+        if let speed, speed != clockSpeed {
+            clockSpeed = speed
+            addScripts(clockSpeed: speed)
+        }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         loadError = nil
         if trimmed == PlayProfile.sampleAddress {

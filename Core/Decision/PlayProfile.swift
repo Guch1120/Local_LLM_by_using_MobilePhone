@@ -46,6 +46,9 @@ struct PlayProfile: Codable, Sendable, Equatable, Identifiable {
     /// stops at a crash long before the result screen: the actions after the crash are dropped, and the penalty goes to
     /// the last one before it.
     var stallMilliseconds = 0
+    /// How fast the page's clock runs, for tests (1: as usual). Below 1 the game's animation frames and
+    /// `performance.now` are slowed, which slows games that move by elapsed time; the stall time stretches to match.
+    var pageSpeed = 1.0
     /// Input that starts the next round after a game over; nil reloads the page.
     var restart: PlayGesture?
     /// Share of random actions while playing, so that the app also learns about moves the model would not choose. 1 plays
@@ -245,6 +248,7 @@ extension PlayProfile {
         neuralEngineModel = try container.decodeIfPresent(String.self, forKey: .neuralEngineModel) ?? ""
         observations = try container.decodeIfPresent([String].self, forKey: .observations) ?? []
         tellsLastMove = try container.decodeIfPresent(Bool.self, forKey: .tellsLastMove) ?? false
+        pageSpeed = min(1, max(0.1, try container.decodeIfPresent(Double.self, forKey: .pageSpeed) ?? 1))
     }
 }
 

@@ -100,7 +100,7 @@ final class PlayController: ObservableObject {
     func selectionChanged() async {
         stop()
         guard let profile else { return }
-        page.open(profile.address)
+        page.open(profile.address, clockSpeed: profile.pageSpeed)
         let records = await store.records(profile.id)
         nextEpisode = (records.map(\.episode).max() ?? 0) + 1
         countRecords(records)
@@ -129,7 +129,7 @@ final class PlayController: ObservableObject {
             profiles.append(edited)
         }
         persistProfiles()
-        if selectedID != edited.id || previous?.address != edited.address {
+        if selectedID != edited.id || previous?.address != edited.address || previous?.pageSpeed != edited.pageSpeed {
             selectedID = edited.id
             await selectionChanged()
         } else {
@@ -268,7 +268,7 @@ extension PlayController {
             game.observe(score: newScore, previous: lastScore)
             lastScore = newScore ?? lastScore
             score = lastScore
-            let stalled = game.stalled(after: profile.stallMilliseconds)
+            let stalled = game.stalled(after: Int(Double(profile.stallMilliseconds) / profile.pageSpeed))
             if stalled { await dropAfterCrash(game, profile); previous = nil }
             game.lap("save")
             let over = await gameIsOver(stalled, profile, image: shot.jpeg, model: fast == nil || model.image ? model.id : nil)
