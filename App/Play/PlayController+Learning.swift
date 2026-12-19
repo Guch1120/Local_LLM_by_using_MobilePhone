@@ -50,13 +50,13 @@ extension PlayController {
     }
 
     /// Trains the risk network on the model's moves in finished games: a move is risky when the game ended within
-    /// `riskHorizon` of game time after it. `quick` goes on from the current network with a short pass over the newest
-    /// games (after every game); otherwise trains from scratch. Returns the line for the status, nil when nothing was done.
+    /// `riskHorizon` of game time after it. `quick` goes on from the current network with two passes over all the kept
+    /// games (after every game; only the newest games would make it forget the rest); otherwise trains from scratch. Returns the line for the status, nil when nothing was done.
     func trainRisk(_ profile: PlayProfile, quick: Bool) async -> String? {
         let previous = quick ? risk : nil
         status = "ゲームオーバーから危険な操作を学ぶための画面を読み込んでいます"
         let samples = await Self.riskSamples(
-            await store.records(profile.id), profile, store: store, limit: previous == nil ? 4000 : 1500
+            await store.records(profile.id), profile, store: store, limit: 4000
         )
         guard samples.count >= 50 else { return nil }
         status = "危険な操作を学習中（\(samples.count) 件）"
